@@ -61,6 +61,17 @@
 
 为什么必须这样：光行差会把**视野之外**的世界挤进画面。β=0.9 时，屏幕边缘对应的世界方向接近 90°，也就是**你身侧的建筑**。只渲染一张 64° 的截图再做扭曲，拿不到这些像素——那正是上一版失败的原因。
 
+## Rendering paths
+
+Two paths, chosen per frame:
+
+- **direct** (beta < 0.5): the scene is rendered straight to the screen. Sharper, no resampling.
+- **panorama** (beta >= 0.5): the scene is baked into a 4096x2048 equirectangular light field,
+  then every screen pixel is mapped back through the inverse Lorentz aberration. Only this path
+  can show world directions outside the camera frustum, which is the whole point at high beta.
+
+Rendering beta is capped at 0.97 so the top of the speed range still reads as a stretched street
+rather than noise (the HUD still shows the true value, and the true gamma).
 ## Physics: The Nine Effects
 
 `src/physics.js` 是纯函数模块，被 `node --test` 逐条验证（57 条断言，见下文）。下表是画面上能被看见的九个效应，以及它们在代码里的来源。
