@@ -13,6 +13,7 @@ import * as THREE from 'three';
 import { createState } from './state.js';
 import { buildCity } from './scene.js';
 import { RelativisticPass } from './relativistic.js';
+import { Panorama } from './panorama.js';
 import { gamma as gammaOf, properTime, dopplerFactor } from './physics.js';
 import { buildFacadeTextures } from './facades.js';
 import { mountUI } from './ui.js';
@@ -63,9 +64,12 @@ async function boot() {
     side: THREE.BackSide,
     depthWrite: false,
     uniforms: {
-      uTop: { value: new THREE.Color(0x05070c) },
-      uMid: { value: new THREE.Color(0x16233a) },
-      uHorizon: { value: new THREE.Color(0x2b3a52) },
+      // Daylight. At high beta the display compresses onto a few degrees of sky, so
+      // whatever fills that patch IS the picture; a night sky made it black and the
+      // whole simulation looked broken.
+      uTop: { value: new THREE.Color(0x3f6fae) },
+      uMid: { value: new THREE.Color(0x8fb4dc) },
+      uHorizon: { value: new THREE.Color(0xd8e4ef) },
     },
     vertexShader: 'varying vec3 vPos; void main(){ vPos = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
     fragmentShader: [
@@ -100,7 +104,7 @@ async function boot() {
       map: spec.texture,
       emissive: 0xffffff,
       emissiveMap: spec.texture,
-      emissiveIntensity: 0.30,
+      emissiveIntensity: 0.06,   // daylight: the windows are no longer the light source
       side: THREE.DoubleSide,
     });
     const mesh = new THREE.Mesh(geo, mat);
@@ -111,8 +115,8 @@ async function boot() {
   scene.add(buildingGroup);
 
   // ---------- lighting ----------
-  scene.add(new THREE.HemisphereLight(0xcfe0ff, 0x222a33, 2.0));
-  const sun = new THREE.DirectionalLight(0xfff3e0, 2.6);
+  scene.add(new THREE.HemisphereLight(0xdcecff, 0x6a6f75, 2.4));
+  const sun = new THREE.DirectionalLight(0xfff6e8, 2.9);
   sun.position.set(-320, 520, -220);
   scene.add(sun);
   const rim = new THREE.DirectionalLight(0x4de3ff, 0.55);
@@ -126,10 +130,15 @@ async function boot() {
   const worldUI = buildWorldUI(scene, city);
 
   // ---------- camera ----------
-  const camera = new THREE.PerspectiveCamera(64, innerWidth / innerHeight, 0.4, 7000);
+  const camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.4, 7000);
   const rig = new CameraRig(camera, city);
 
   const pass = new RelativisticPass(renderer);
+
+  // The relativistic pass needs the light field in every direction, not just what the
+  // display camera can see. At beta = 0.9 the edge of the screen shows the world
+  // around behind your shoulder, so a cube map is mandatory (see relativistic.js).
+  const panorama = new Panorama(renderer);
 
   const ui = mountUI(document.getElementById('ui'), state, {
     stats: { buildings: city.stats.buildings, roads: city.stats.roads },
@@ -137,42 +146,10 @@ async function boot() {
 
   if (loader) loader.classList.add('hidden');
 
-  // exposed for the headless smoke test and for anyone poking in devtools
-  window.__relativity = { state, city, camera, rig, renderer, scene };
-  window.__avenue = city.avenue;
-  // telemetry used by the headless smoke test to prove the camera is framed on an
-  // open street rather than nose-first against a facade
-  window.__dbgRig = () => {
-    const p = camera.position;
-    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-    const occ = city.occupancy;
-    const blocked = (x, z) => {
-      const i = Math.floor(x / occ.CELL + occ.N / 2);
-      const j = Math.floor(z / occ.CELL + occ.N / 2);
-      if (i < 0 || i >= occ.N || j < 0 || j >= occ.N) return false;
-      return occ.grid[j * occ.N + i] === 1;
-    };
-    let forward = 0;
-    for (let d = 6; d <= 400; d += 6) { if (blocked(p.x + dir.x * d, p.z + dir.z * d)) break; forward = d; }
-    let nearest = 0;
-    for (let d = 2; d <= 400; d += 2) {
-      let hit = false;
-      for (let a = 0; a < 24; a++) {
-        const t = a / 24 * Math.PI * 2;
-        if (blocked(p.x + Math.cos(t) * d, p.z + Math.sin(t) * d)) { hit = true; break; }
-      }
-      if (hit) { nearest = d; break; }
-    }
-    return JSON.stringify({
-      pos: [+p.x.toFixed(1), +p.y.toFixed(1), +p.z.toFixed(1)],
-      dir: [+dir.x.toFixed(2), +dir.z.toFixed(2)],
-      forwardClearM: forward,
-      nearestBuildingM: nearest,
-      avenueLen: city.avenue ? city.avenue.length : 0,
-      dist: +rig.dist.toFixed(1),
-    });
-  };
+  // small debug handle: lets the headless smoke test drive the page
+  window.__relativity = { state, city, camera, rig, renderer, scene, panorama, pass };
 
+  // exposed for the headless smoke test and for anyone poking in devtools
   // ---------- loop ----------
   const clock = new THREE.Clock();
   let coordTime = 0;
@@ -186,7 +163,10 @@ async function boot() {
     camera.updateProjectionMatrix();
     renderer.setPixelRatio(Math.min(devicePixelRatio || 1, state.quality === 'high' ? 2 : 1));
     renderer.setSize(w, h);
-    pass.setSize(w, h, renderer.getPixelRatio());
+    panorama.setSize(
+      state.quality === 'high' ? 4096 : 2048,
+      state.quality === 'high' ? 2048 : 1024
+    );
   }
   addEventListener('resize', resize);
   resize();
@@ -245,15 +225,20 @@ async function boot() {
     buildingGroup.rotation.y = roll;
 
     // ---- render ----
-    const size = renderer.getSize(new THREE.Vector2());
-    pass.setSize(size.x, size.y, renderer.getPixelRatio());
-    pass.render(renderer, scene, camera, {
+    // 1. bake the light field from the observer's position into a cube map
+    // 2. let the relativistic pass pick, per screen pixel, which part of that light
+    //    field the boosted observer actually sees
+    // How much of the WORLD does the display actually cover? The screen's half-angle
+    // theta' maps to world angle theta = acos((cos theta' + beta) / (1 + beta cos theta')).
+    // That sets the detail patch's field of view.
+    const cube = panorama.render(scene, camera.position);
+    pass.render(renderer, cube, camera, {
       beta,
       velocityDir: rig.velocityDir,
-      doppler: state.showDoppler ? 1 : 0,
-      aberration: state.showAberration ? 1 : 0,
-      beaming: state.showBeaming ? 1 : 0,
-      exposure: 1.0,
+      doppler: state.showDoppler,
+      aberration: state.showAberration,
+      beaming: state.showBeaming,
+      exposure: 1.15,
     });
 
     // ---- in-world readouts ----
@@ -433,70 +418,106 @@ class CameraRig {
     this.velocityDir = new THREE.Vector3(0, 0, -1);
     this.motionAxis = 'z';
     this.aerialPhase = 0;
-    // The route is a survey line down the open avenue, in local metres. The camera
-    // advances along it; the terrain itself never moves, so the retarded-light and
-    // contraction effects stay honest.
-    this.route = city.route;
-    this.avenue = city.avenue;
-    this.dist = 0;
 
-    // Fit the chosen street: origin at its middle, axis along its dominant direction,
-    // half-length bounded by where the corridor is actually free.
-    const av = city.avenue || [[0, 0], [0, 1]];
-    const mid = av[Math.floor(av.length / 2)];
-    const first = av[0], last = av[av.length - 1];
-    let ax = last[0] - first[0], az = last[1] - first[1];
-    const al = Math.hypot(ax, az) || 1;
-    ax /= al; az /= al;
-    this.streetOrigin = [mid[0], mid[1]];
-    this.panCentre = [0, 0];
-    this.streetAxis = [ax, az];
-    this.streetHalf = Math.max(40, al / 2);
-    this.lane = new THREE.Vector2(0, 0);
-  }
-
-  /**
-   * Heading with the longest clear run ahead.
-   *
-   * Inside a dense block every direction hits a facade eventually, so the useful
-   * question is not "is it clear for 70 m" but "which way stays open furthest" —
-   * that is the street canyon, and it is also the backdrop where aberration and
-   * Doppler actually read as physics rather than as a wall filling the screen.
-   */
-  pickHeading(x, z, tangent) {
-    let best = tangent;
-    let bestScore = -1;
-    const STEP = 8;
-    const MAX = 400;
-
-    for (let i = 0; i < 36; i++) {
-      const a = (i / 36) * Math.PI * 2;
-      const dx = Math.sin(a), dz = Math.cos(a);
-      let reach = 0;
-      for (let d = STEP; d <= MAX; d += STEP) {
-        if (!this.routeClearance(x + dx * d, z + dz * d)) break;
-        reach = d;
-      }
-      // reward a long open run, and mildly prefer carrying on the way we were going
-      const score = reach + 55 * Math.cos(a - tangent);
-      if (score > bestScore) { bestScore = score; best = a; }
+    // Follow the street the corridor search picked. The camera travels ALONG it,
+    // looking straight down the direction of motion, which is how Spacetime Travel's
+    // Tuebingen ride is framed: the street stretches away, the facades on both sides
+    // sweep into the forward view, and at high beta the road behind comes into sight.
+    const path = (city.avenue && city.avenue.length > 1) ? city.avenue : [[0, 0], [0, -1]];
+    this.path = path;
+    this.pathLen = 0;
+    this.cum = [0];
+    for (let i = 1; i < path.length; i++) {
+      this.pathLen += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
+      this.cum.push(this.pathLen);
     }
-    return best;
+    this.dist = 0;
+    this.speed = 12;
+    this.height = 3.4;
+
+    // Which stretch of this road is actually inside the carved corridor? Measure it
+    // from the occupancy grid instead of guessing a fraction: the ends of a real
+    // road run out of the cleared zone and put a facade in front of the camera.
+    {
+      const occ = city.occupancy;
+      const free = (x, z) => {
+        const i = Math.floor(x / occ.CELL + occ.N / 2);
+        const j = Math.floor(z / occ.CELL + occ.N / 2);
+        if (i < 0 || i >= occ.N || j < 0 || j >= occ.N) return false;
+        return occ.grid[j * occ.N + i] === 0;
+      };
+      const isOpen = (d) => {
+        const p = this.sampleAt(d);
+        // require the point and both shoulders to be clear
+        const nx = -p.tz, nz = p.tx;
+        return free(p.x, p.z) &&
+               free(p.x + nx * 10, p.z + nz * 10) &&
+               free(p.x - nx * 10, p.z - nz * 10);
+      };
+      // Score every candidate position by forward visibility over a +-30 deg fan.
+      // Counting clear sightlines is what makes a street "read": a point can be in the
+      // open and still face a corner, and that is what the earlier heuristics missed.
+      const axisX = this.axisX, axisZ = this.axisZ;
+      let bestD = 0, bestScore = -1;
+      for (let d = 4; d < this.pathLen - 4; d += 4) {
+        const p = this.sampleAt(d);
+        let score = 0;
+        for (let k = -3; k <= 3; k++) {
+          const a = k * (Math.PI / 24);            // -22.5 .. +22.5 deg
+          const ca = Math.cos(a), sa = Math.sin(a);
+          const dx = axisX * ca - axisZ * sa;
+          const dz = axisX * sa + axisZ * ca;
+          for (let t = 6; t <= 200; t += 6) {
+            if (!free(p.x + dx * t, p.z + dz * t)) break;
+            score += 1;
+          }
+        }
+        if (score > bestScore) { bestScore = score; bestD = d; }
+      }
+      // ride a window centred on the best point
+      const WIN = 60;
+      this.rideLo = Math.max(0, bestD - WIN);
+      this.rideHi = Math.min(this.pathLen, bestD + WIN);
+      if (this.rideHi - this.rideLo < 20) { this.rideLo = 0; this.rideHi = this.pathLen; }
+    }
+
+    // One dominant axis for the whole street, from its endpoints. Deriving the heading
+    // from local tangents is unstable on a densely sampled OSM polyline: at a kink the
+    // baseline straddles the corner and the camera ends up facing a facade.
+    {
+      // Direction of INCREASING arc length, which is the direction the ride actually
+      // travels. Taking it from the endpoints is not the same thing: the polyline may be
+      // stored in the opposite order, and then the camera would drive backwards while
+      // looking forwards, so half of every cycle would face the wrong way down the street.
+      const a = path[0];
+      const b = path[path.length - 1];
+      let ax = b[0] - a[0];
+      let az = b[1] - a[1];
+      const l = Math.hypot(ax, az) || 1;
+      this.axisX = ax / l;
+      this.axisZ = az / l;
+    }
   }
 
-  /** 1 when a point is out in the open, 0 when it lands on a building footprint. */
-  routeClearance(px, pz) {
-    if (!this.occ) return 1;
-    const { grid, N, CELL } = this.occ;
-    const i = Math.floor(px / CELL + N / 2);
-    const j = Math.floor(pz / CELL + N / 2);
-    if (i < 0 || i >= N || j < 0 || j >= N) return 1;
-    return grid[j * N + i] ? 0 : 1;
+  sampleAt(d) {
+    const total = this.pathLen || 1;
+    const t = ((d % total) + total) % total;
+    let i = 1;
+    while (i < this.cum.length - 1 && this.cum[i] < t) i++;
+    const a = this.path[i - 1];
+    const b = this.path[Math.min(i, this.path.length - 1)];
+    const segLen = Math.max(this.cum[i] - this.cum[i - 1], 1e-6);
+    const k = Math.min(1, Math.max(0, (t - this.cum[i - 1]) / segLen));
+    return {
+      x: a[0] + (b[0] - a[0]) * k,
+      z: a[1] + (b[1] - a[1]) * k,
+      tx: (b[0] - a[0]) / segLen,
+      tz: (b[1] - a[1]) / segLen,
+    };
   }
 
-  update(dt, state, city) {
+  update(dt, state) {
     this.t += dt;
-    if (!this.occ && city.occupancy) this.occ = city.occupancy;
 
     if (state.viewMode === 'aerial') {
       const R = 520;
@@ -506,30 +527,42 @@ class CameraRig {
       this.camera.lookAt(0, 30, 0);
       this.velocityDir.set(-Math.sin(a), 0, Math.cos(a)).normalize();
       this.motionAxis = null;
-    } else {
-      // Travel down the widest street in the block, anchored on its centreline and
-      // reversed at the ends. The look-at target sits 160 m out so the aberration
-      // pass always has a deep canyon to compress, rather than a near facade.
-      // Stand at the scramble crossing and pan slowly through the streets that radiate
-      // from it. The crossing is the only genuinely open ground in this block, and
-      // every heading from it looks down a real street, so the aberration pass always
-      // has depth in front of it instead of a facade 2 m away.
-      const yaw = this.t * 0.16;
-      const fx = Math.sin(yaw);
-      const fz = Math.cos(yaw);
-      const bob = Math.sin(this.t * 0.7) * 0.35;
-
-      this.camera.position.set(this.panCentre[0], 4.6 + bob, this.panCentre[1]);
-      this.camera.lookAt(
-        this.panCentre[0] + fx * 200,
-        6.5,
-        this.panCentre[1] + fz * 200
-      );
-      this.velocityDir.set(fx, 0, fz).normalize();
-      const adx = Math.abs(fx);
-      const adz = Math.abs(fz);
-      this.motionAxis = adx > adz * 2 ? 'x' : adz > adx * 2 ? 'z' : null;
+      this.camera.updateMatrixWorld();
+      return;
     }
+
+    // Ride the middle of the street, always in the same direction, wrapping at the
+    // ends. Deriving the heading from the raw per-segment tangent is unstable: at a
+    // vertex where the polyline turns, the tangent can flip and the camera would face
+    // backwards down the street. Instead take a heading smoothed over a 40 m baseline,
+    // which is also what the real "camera looks down the road" framing needs.
+    // Only the middle half: the ends of a real road run out of the cleared corridor,
+    // and stepping outside it puts a building in front of the camera again.
+    const LO = this.rideLo;
+    const HI = this.rideHi;
+    // Travel one way only, wrapping at the end. A ping-pong reverses the gaze too, and
+    // half the cycle the camera then looks up a street the corridor was not carved for.
+    const span = Math.max(HI - LO, 1);
+    if (!state.paused) this.dist += this.speed * dt;
+    const d = LO + (((this.dist % span) + span) % span);
+    const p = this.sampleAt(d);
+
+    // The reference ride looks straight down the road; a single axis is both more
+    // stable than local tangents and more faithful to that framing.
+    let hx = this.axisX;
+    let hz = this.axisZ;
+
+    this.camera.position.set(p.x, this.height, p.z);
+    // Keep the gaze level: a pitched-up look-at drops the horizon and lets empty sky
+    // fill the frame, which is the last thing you want when the forward cone is about
+    // to be compressed to a sliver.
+    const lookAhead = 160;
+    this.camera.lookAt(p.x + hx * lookAhead, this.height, p.z + hz * lookAhead);
+
+    this.velocityDir.set(hx, 0, hz).normalize();
+    const adx = Math.abs(p.tx);
+    const adz = Math.abs(p.tz);
+    this.motionAxis = adx > adz * 2 ? 'x' : adz > adx * 2 ? 'z' : null;
 
     if (state.autopilot) {
       const period = 24;
@@ -540,42 +573,6 @@ class CameraRig {
 
     this.camera.updateMatrixWorld();
   }
-}
-
-/** Total length of the closed route, in metres. */
-function routeLength(route) {
-  let total = 0;
-  for (let i = 0; i < route.length; i++) {
-    const a = route[i];
-    const b = route[(i + 1) % route.length];
-    total += Math.hypot(b[0] - a[0], b[1] - a[1]);
-  }
-  return Math.max(total, 1);
-}
-
-/** Position + heading at arc length d along a closed polyline of [x, z]. */
-function sampleRoute(route, d) {
-  let total = 0;
-  const segs = [];
-  for (let i = 0; i < route.length; i++) {
-    const a = route[i];
-    const b = route[(i + 1) % route.length];
-    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
-    segs.push({ a, b, L, start: total });
-    total += L;
-  }
-  let t = d % total;
-  for (const s of segs) {
-    if (t <= s.L) {
-      const k = s.L > 0 ? t / s.L : 0;
-      const x = s.a[0] + (s.b[0] - s.a[0]) * k;
-      const z = s.a[1] + (s.b[1] - s.a[1]) * k;
-      const ang = Math.atan2(s.b[0] - s.a[0], s.b[1] - s.a[1]);
-      return [x, z, ang];
-    }
-    t -= s.L;
-  }
-  return [route[0][0], route[0][1], 0];
 }
 
 boot().catch(fail);

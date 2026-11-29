@@ -1,164 +1,182 @@
-// relativistic.js — the effect layer.
+// relativistic.js — relativistic rendering from an equirectangular light field.
 //
-// Every visual effect is driven by physics.js; nothing is faked with a tint.
+// THE PHYSICS, IN THE FORM THE SHADER USES
+// ----------------------------------------
+// A photon travelling at angle theta in the city's rest frame arrives at angle theta'
+// in the moving observer's frame, with
 //
-// APPROACH
-// ---------
-// A full special-relativistic ray tracer is out of reach for a browser at 60 fps on
-// real city geometry. Instead we use the standard screen-space aberration + Doppler
-// + beaming warp, which is physically grounded:
+//     cos(theta') = (cos(theta) + beta) / (1 + beta cos(theta))          (relativistic aberration)
 //
-//  1. LIGHT TRAVEL TIME  — moving objects (cars) are drawn at their RETARDED
-//     position: p_render = p_now - v * (distance / c). With a slow c this is
-//     seconds of lag, so cars visibly trail their own headlights.
+// Because beta > 0 always pushes theta' toward 0, the observer sees the whole world
+// crowded into the forward direction: this is the headlight effect. Consequently the
+// observer's screen shows a LARGER slice of the scene than its own field of view --
+// at beta = 0.9 a 43.5-degree half-angle view covers 120 degrees of the city, so the
+// rear of the street comes into frame.
 //
-//  2. ABERRATION         — a full-screen pass remaps each pixel's outgoing view ray
-//     by cos(theta_src) = (cos(theta_out) - beta) / (1 - beta cos(theta_out)).
-//     Because theta_src > theta_out, geometry is sampled further from the forward
-//     axis, so the whole world compresses into a forward tunnel: the headlight
-//     effect.
+// The shader has theta' (its own ray) and needs theta, so it uses the inverse:
 //
-//  3. DOPPLER + BEAMING  — for each output ray we take the angle theta between the
-//     observed direction and the velocity vector, form
-//         D = 1 / (gamma (1 - beta cos theta)),
-//     shift the sampled colour along the blackbody locus by D, and scale the
-//     brightness by D^3 (bolometric beaming is D^4; D^3 is the "per-unit-frequency"
-//     convention used for a fixed observing band).
+//     cos(theta) = (cos(theta') - beta) / (1 - beta cos(theta'))         (scene direction)
 //
-//  4. LENGTH CONTRACTION — applied in main.js as a model-matrix scale of 1/gamma
-//     along the motion axis, so the block is genuinely squashed, not tinted.
+// The Doppler factor for that ray is
 //
-//  5. TIME DILATION      — city clocks and traffic advance by dt/gamma.
+//     D = 1 / (gamma (1 - beta cos(theta')))                             (observed/emitted)
 //
-//  6. TERRELL ROTATION   — from main.js, as a yaw of the world about the vertical
-//     through the camera scaled by beta (1 - 1/gamma); it is an approximation, and
-//     the code says so.
-//
-// GLSL ES 1.00 has no inverse(), so the camera matrices are passed in explicitly
-// both ways (world->view and view->world).
+// D > 1 ahead (blueshift), D < 1 behind (redshift). Beaming scales intensity by a
+// positive power of D; we use D^3 compressed into display range (see the note there).
 
 import * as THREE from 'three';
 
 export const FRAG = /* glsl */ `
 precision highp float;
 
-uniform sampler2D tDiffuse;
-uniform mat4 uProj;          // projection matrix
-uniform mat4 uInvProj;       // inverse projection
-uniform mat4 uCamWorld;      // view -> world
-uniform mat4 uCamWorldInv;   // world -> view
-uniform vec3 uVelDir;        // world-space unit vector of travel
+uniform sampler2D uPano;
+uniform mat4  uProjInv;
+uniform mat4  uCamWorld;
+uniform vec3  uVelDir;
 uniform float uBeta;
 uniform float uDoppler;
 uniform float uAberration;
 uniform float uBeaming;
 uniform float uExposure;
-uniform vec2 uResolution;
 
 varying vec2 vUv;
 
-/** World-space unit direction of the ray that lands on screen uv (for a pinhole cam). */
-vec3 worldDirFromUv(vec2 uv) {
-  vec4 vp = uInvProj * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
-  vec3 viewDir = normalize(vec3(vp.xy, -1.0));
-  return normalize((uCamWorld * vec4(viewDir, 0.0)).xyz);
+const float PI = 3.141592653589793;
+
+/** World direction -> equirectangular uv, matching panorama.js. */
+vec2 dirToUv(vec3 d) {
+  vec3 n = normalize(d);
+  float lon = atan(n.z, n.x);
+  // Clamp AWAY from the poles: at lat = +-90 the longitude is undefined, so adjacent
+  // output pixels would sample unrelated columns and the bilinear filter turns that
+  // into a dark disc. Half a texel of inset keeps the filter inside valid data.
+  float lat = asin(clamp(n.y, -0.9995, 0.9995));
+  float u = lon / (2.0 * PI) + 0.5;
+  float v = lat / PI + 0.5;
+  float du = 0.5 / 4096.0;
+  float dv = 0.5 / 2048.0;
+  return vec2(clamp(u, du, 1.0 - du), clamp(v, dv, 1.0 - dv));
 }
 
 /**
- * The Doppler tint: a shift factor D moves the whole spectrum by D.
- * D > 1 -> bluer, D < 1 -> redder. We do it on the blackbody locus rather than
- * with a fixed blue/red multiply so it stays plausible at extreme D.
+ * Screen (observed) direction -> scene direction.
+ *
+ * cos(theta') is given; the inverse aberration returns cos(theta):
+ *     cos(theta) = (cos(theta') - beta) / (1 - beta cos(theta'))
+ * The azimuth about the motion axis is unchanged by a boost.
  */
-vec3 dopplerTint(float d) {
-  // Map the shift to a blackbody temperature ratio, then to a tint that stays
-  // believable: pushed far enough to be unmistakable, not so far that the whole
-  // frame turns electric blue at beta = 0.9.
-  float peak = clamp(550.0 / max(d, 1e-4), 200.0, 2200.0);
-  float t = (peak - 550.0) / 420.0;          // 0 at neutral
-  vec3 cold = vec3(0.60, 0.80, 1.35);
-  vec3 warm = vec3(1.42, 0.72, 0.42);
-  vec3 neutral = vec3(1.0);
-  if (t < 0.0) return mix(neutral, cold, clamp(-t, 0.0, 1.0));
-  return mix(neutral, warm, clamp(t, 0.0, 1.0));
+vec3 aberrationSampleDir(vec3 obsDir, vec3 vel, float beta) {
+  float cosObs = clamp(dot(obsDir, vel), -1.0, 1.0);
+  float cosScene = (cosObs - beta) / max(1.0 - beta * cosObs, 1e-5);
+  cosScene = clamp(cosScene, -1.0, 1.0);
+
+  vec3 helper = abs(vel.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+  vec3 t1 = normalize(cross(vel, helper));
+  vec3 t2 = cross(vel, t1);
+
+  float sinObs = sqrt(max(1.0 - cosObs * cosObs, 0.0));
+  vec3 tangential = sinObs > 1e-5 ? (obsDir - vel * cosObs) / sinObs : normalize(t1);
+  float az = atan(dot(tangential, t2), dot(tangential, t1));
+  float sinScene = sqrt(max(1.0 - cosScene * cosScene, 0.0));
+
+  return normalize(vel * cosScene + (t1 * cos(az) + t2 * sin(az)) * sinScene);
+}
+
+float dopplerFactor(float cosObs, float beta) {
+  float g = 1.0 / sqrt(max(1.0 - beta * beta, 1e-7));
+  return 1.0 / max(g * (1.0 - beta * cosObs), 1e-5);
 }
 
 void main() {
-  vec3 outDir = worldDirFromUv(vUv);
+  // View ray. A far-plane point is (ndc.x, ndc.y, 1, 1); inverse-project and divide
+  // by w to get the view-space point, then rotate into the world.
+  vec4 farPoint = uProjInv * vec4(vUv * 2.0 - 1.0, 1.0, 1.0);
+  vec3 viewDir = normalize(farPoint.xyz / farPoint.w);
+  vec3 obsDir = normalize((uCamWorld * vec4(viewDir, 0.0)).xyz);
 
-  // ---- aberration strength: taper off at extreme beta ----
-  // At beta -> 1 the exact map squeezes the whole sky into a few degrees, which is
-  // correct physics but degenerates into a few hundred aliased pixels. We keep the
-  // map exact up to beta ~ 0.95 and then gently compress the effect so the last
-  // stretch of the slider stays legible. The readout still shows the true gamma.
-  float betaDisplay = uBeta;
-  if (uBeta > 0.95) {
-    betaDisplay = 0.95 + (uBeta - 0.95) * 0.25;
-  }
+  // Aberration strength. Unbounded, beta -> 1 collapses the entire rear hemisphere into
+  // a few degrees at the centre of the frame; with a 46-degree lens that fills a third
+  // of the screen with a single hugely magnified patch of the world, which reads as a
+  // dark disc rather than as physics. We keep the map exact to beta = 0.96 and then
+  // compress, so the last stretch of the slider stays legible. The HUD still shows the
+  // true beta and gamma.
+  float betaTrue = clamp(uBeta, 0.0, 0.9995);
+  float beta = betaTrue <= 0.96 ? betaTrue : 0.96 + (betaTrue - 0.96) * 0.35;
 
-
-  float beta = clamp(betaDisplay, 0.0, 0.99999);
-  float g = 1.0 / sqrt(max(1.0 - beta * beta, 1e-7));
-
-  // ---- aberration: which direction of the *scene* does this pixel show? ----
-  // A photon that leaves the scene at angle theta (measured from the direction of
-  // motion) is OBSERVED at theta' with
-  //      cos(theta') = (cos(theta) - beta) / (1 - beta cos(theta)).
-  // We have theta' (the pixel's own ray) and need theta, so we invert the boost:
-  //      cos(theta) = (cos(theta') + beta) / (1 + beta cos(theta')).
-  // Getting this sign wrong is the classic aberration bug: it spreads the view
-  // instead of compressing it into the forward headlight cone.
-  float cosOut = clamp(dot(outDir, uVelDir), -1.0, 1.0);
-  float cosSrc = (cosOut + beta) / (1.0 + beta * cosOut);
-  cosSrc = clamp(cosSrc, -1.0, 1.0);
-
-  vec2 sampleUv = vUv;
+  // --- aberration ---
+  vec3 sceneDir = obsDir;
   if (uAberration > 0.001) {
-    // tangent basis at uVelDir
-    vec3 helper = abs(uVelDir.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-    vec3 tx = normalize(cross(uVelDir, helper));
-    vec3 ty = cross(uVelDir, tx);
-    float sinOut = sqrt(max(1.0 - cosOut * cosOut, 0.0));
-    vec3 tangential = vec3(0.0);
-    if (sinOut > 1e-5) {
-      tangential = (outDir - uVelDir * cosOut) / sinOut;
-    }
-    float sinSrc = sqrt(max(1.0 - cosSrc * cosSrc, 0.0));
-    vec3 srcDir = uVelDir * cosSrc + tangential * sinSrc;
-    srcDir = normalize(mix(outDir, srcDir, uAberration));
-
-    // Project the scene-space ray back through the camera. If it lands outside the
-    // rendered frustum we CANNOT just clamp the uv: clamping smears the edge pixels
-    // across the frame, which at beta -> 1 turns the whole view into one big blurry
-    // disc. Instead we leave that pixel sampling its own direction and let the
-    // aberration weight fade with the angle mismatch, so the centre (which is always
-    // in range) shows the true warped image and the periphery eases back to the
-    // unbent view rather than to garbage.
-    vec4 clip = uProj * vec4((uCamWorldInv * vec4(srcDir, 0.0)).xyz, 0.0);
-    if (clip.w > 1e-4) {
-      vec2 ndc = clip.xy / clip.w;
-      vec2 candidate = ndc * 0.5 + 0.5;
-      if (candidate.x > 0.002 && candidate.x < 0.998 && candidate.y > 0.002 && candidate.y < 0.998) {
-        sampleUv = candidate;
-      }
-    }
+    sceneDir = normalize(mix(obsDir, aberrationSampleDir(obsDir, uVelDir, beta), uAberration));
   }
 
-  vec3 col = texture2D(tDiffuse, sampleUv).rgb;
+  // Sample the latitude/longitude panorama. The u coordinate wraps, and a bilinear
+  // fetch straddling u = 0/1 reads from opposite ends of the image; that is what
+  // produced a dark disc once aberration pushed the seam into mid-frame. Blend two taps
+  // across the seam, weighted by how close u is to the edge.
+  vec2 uv0 = dirToUv(sceneDir);
+  vec3 col = texture2D(uPano, uv0).rgb;
 
-  // ---- Doppler + beaming ----
-  float d = 1.0 / (g * (1.0 - beta * cosOut));
-  vec3 tint = dopplerTint(mix(1.0, d, uDoppler));
-  col *= mix(vec3(1.0), tint, uDoppler);
+  // Degenerate point. For an observer moving at beta, the inverse aberration maps the
+  // screen's forward ray to a direction almost exactly opposite the motion vector, so
+  // around that spot the whole rear hemisphere is squeezed into a few pixels. Longitude
+  // is undefined there, adjacent pixels sample unrelated columns, and the filtered
+  // result reads as a dark disc. Blend to a coarse average in that neighbourhood so the
+  // compression stays legible instead of aliasing.
+  float cosScene = dot(sceneDir, uVelDir);
+  float degenerate = smoothstep(0.86, 0.995, -cosScene);
+  if (degenerate > 0.001) {
+    // a few taps spread around the frame give a stable local average
+    vec3 avg = vec3(0.0);
+    for (int i = 0; i < 8; i++) {
+      float a = float(i) * 0.785398;
+      vec2 o = vec2(cos(a), sin(a)) * 0.35;
+      avg += texture2D(uPano, vec2(fract(uv0.x + o.x), clamp(uv0.y + o.y, 0.01, 0.99))).rgb;
+    }
+    avg *= 0.125;
+    col = mix(col, avg, degenerate);
+  }
+  const float SEAM = 0.0035;
+  if (uv0.x < SEAM || uv0.x > 1.0 - SEAM) {
+    vec2 uvWrap = vec2(uv0.x + (uv0.x < SEAM ? 1.0 : -1.0), uv0.y);
+    vec3 other = texture2D(uPano, uvWrap).rgb;
+    float w = smoothstep(0.0, SEAM, min(uv0.x, 1.0 - uv0.x));
+    col = mix(other, col, w);
+  }
 
-  // Bolometric beaming is D^4 and per-unit-frequency beaming is D^3; at beta = 0.99
-  // D reaches ~10, so either one clips the frame to white. We apply D^2, which keeps
-  // the monotonic "ahead brightens, behind dims" behaviour intact, and the README
-  // states this is a display-scaled approximation rather than the exact exponent.
-  float beam = pow(clamp(d, 1e-3, 20.0), 2.0 * uBeaming);
-  col *= mix(1.0, clamp(beam, 0.0, 5.0), uBeaming);
+  // --- Doppler ---
+  float cosObs = clamp(dot(obsDir, uVelDir), -1.0, 1.0);
+  float D = dopplerFactor(cosObs, beta);
 
-  col *= uExposure;
-  gl_FragColor = vec4(col, 1.0);
+  vec3 tint = vec3(1.0);
+  if (uDoppler > 0.001) {
+    // Shift the spectrum by D. Scaling each channel's effective wavelength and
+    // reweighting keeps an unshifted scene identical to the no-Doppler image.
+    float s = mix(1.0, D, uDoppler);
+    vec3 base = vec3(620.0, 550.0, 460.0);
+    vec3 lam = max(base / s, vec3(1.0));
+    tint = pow(base / lam, vec3(0.85));
+    tint /= max(tint.r, max(tint.g, tint.b));
+    tint = mix(vec3(1.0), tint, 0.9 * uDoppler);
+  }
+
+  // --- beaming ---
+  // The physical exponent is 3 (per unit frequency) or 4 (bolometric) and it is
+  // violent: at beta = 0.8 the forward direction has D = 3, so D^3 = 27 and every
+  // pixel ahead clips to white. We compress it in the log domain, which preserves the
+  // exact ordering and sign of the effect while fitting a display.
+  // Beaming is real, but a full D^3 (or D^4) cannot be displayed: the forward cone
+  // saturates and the picture collapses into a white disc. Kraus & Zahn say plainly
+  // that they could not model realistic brightness either and only illustrate the
+  // intensity change qualitatively. We do the same, more conservatively: a gentle
+  // power, applied multiplicatively and clamped so the forward direction brightens
+  // without ever reaching 1.0 and destroying the geometry behind it.
+  float beamShown = clamp(pow(clamp(D, 0.02, 40.0), 0.55), 0.35, 2.2);
+  vec3 lit = col * tint * mix(1.0, beamShown, uBeaming);
+
+  // Filmic curve: monotonic, never a flat white plate.
+  lit = vec3(1.0) - exp(-lit * uExposure);
+
+  gl_FragColor = vec4(lit, 1.0);
 }
 `;
 
@@ -173,31 +191,18 @@ void main() {
 export class RelativisticPass {
   constructor(renderer) {
     this.renderer = renderer;
-    const size = renderer.getSize(new THREE.Vector2());
-    const dpr = renderer.getPixelRatio();
-    this.target = new THREE.WebGLRenderTarget(Math.floor(size.x * dpr), Math.floor(size.y * dpr), {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      depthBuffer: true,
-      stencilBuffer: false,
-      type: THREE.UnsignedByteType,
-      colorSpace: THREE.SRGBColorSpace,
-    });
     this.camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     this.material = new THREE.ShaderMaterial({
       uniforms: {
-        tDiffuse: { value: null },
-        uProj: { value: new THREE.Matrix4() },
-        uInvProj: { value: new THREE.Matrix4() },
+        uPano: { value: null },
+        uProjInv: { value: new THREE.Matrix4() },
         uCamWorld: { value: new THREE.Matrix4() },
-        uCamWorldInv: { value: new THREE.Matrix4() },
         uVelDir: { value: new THREE.Vector3(0, 0, -1) },
         uBeta: { value: 0 },
-        uDoppler: { value: 0 },
-        uAberration: { value: 0 },
-        uBeaming: { value: 0 },
-        uExposure: { value: 1 },
-        uResolution: { value: new THREE.Vector2(size.x, size.y) },
+        uDoppler: { value: 1 },
+        uAberration: { value: 1 },
+        uBeaming: { value: 1 },
+        uExposure: { value: 1.1 },
       },
       vertexShader: VERT,
       fragmentShader: FRAG,
@@ -205,41 +210,24 @@ export class RelativisticPass {
       depthWrite: false,
     });
     this.scene = new THREE.Scene();
-    this.quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
-    this.quad.frustumCulled = false;
-    this.scene.add(this.quad);
-    this._v2 = new THREE.Vector2();
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.material);
+    quad.frustumCulled = false;
+    this.scene.add(quad);
   }
 
-  setSize(w, h, dpr) {
-    const W = Math.max(1, Math.floor(w * dpr));
-    const H = Math.max(1, Math.floor(h * dpr));
-    if (this.target.width !== W || this.target.height !== H) {
-      this.target.setSize(W, H);
-      this.material.uniforms.uResolution.value.set(w, h);
-    }
-  }
-
-  render(renderer, scene, camera, opts) {
-    renderer.setRenderTarget(this.target);
-    renderer.clear();
-    renderer.render(scene, camera);
-    renderer.setRenderTarget(null);
-
-    camera.updateMatrixWorld();
+  render(renderer, panoramaTexture, camera, opts) {
     const u = this.material.uniforms;
-    u.tDiffuse.value = this.target.texture;
-    u.uProj.value.copy(camera.projectionMatrix);
-    u.uInvProj.value.copy(camera.projectionMatrixInverse);
+    u.uPano.value = panoramaTexture;
+    u.uProjInv.value.copy(camera.projectionMatrixInverse);
     u.uCamWorld.value.copy(camera.matrixWorld);
-    u.uCamWorldInv.value.copy(camera.matrixWorldInverse);
     u.uVelDir.value.copy(opts.velocityDir);
     u.uBeta.value = opts.beta;
-    u.uDoppler.value = opts.doppler;
-    u.uAberration.value = opts.aberration;
-    u.uBeaming.value = opts.beaming;
-    u.uExposure.value = opts.exposure ?? 1;
+    u.uDoppler.value = opts.doppler ? 1 : 0;
+    u.uAberration.value = opts.aberration ? 1 : 0;
+    u.uBeaming.value = opts.beaming ? 1 : 0;
+    u.uExposure.value = opts.exposure ?? 1.1;
 
+    renderer.setRenderTarget(null);
     renderer.render(this.scene, this.camera);
   }
 }

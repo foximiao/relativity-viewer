@@ -78,6 +78,57 @@ function buildGround(meta, project) {
  * the building height in floors. That makes every building look like a real
  * storefront/office block instead of a striped cone.
  */
+
+/**
+ * Extrude a building given its footprint already in local metres.
+ *
+ * Identical geometry to pushBuilding but skips the lat/lon projection, so the
+ * generated street walls can be authored directly in world space.
+ */
+function pushLocalBuilding(pts, h, id, classBuffers) {
+  if (pts.length < 3) return;
+  let area = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i], q = pts[(i + 1) % pts.length];
+    area += p[0] * q[1] - q[0] * p[1];
+  }
+  if (Math.abs(area) < 1) return;
+  const ring = area < 0 ? pts.slice().reverse() : pts;
+
+  const height = Math.max(3, Math.min(h, 220));
+  const cls = facadeClassFor(id, height);
+  const out = classBuffers[cls];
+  const vTile = height / TILE_H_M;
+  const n = ring.length;
+
+  let run = 0;
+  for (let i = 0; i < n; i++) {
+    const p = ring[i], q = ring[(i + 1) % n];
+    const dx = q[0] - p[0], dz = q[1] - p[1];
+    const len = Math.hypot(dx, dz);
+    if (len < 0.3) continue;
+    const ux = dz / len, uz = -dx / len;
+    const u0 = run / TILE_W_M, u1 = (run + len) / TILE_W_M;
+    run += len;
+
+    out.pos.push(p[0], 0, p[1], q[0], 0, q[1], q[0], height, q[1]);
+    out.uv.push(u0, 0, u1, 0, u1, vTile);
+    out.pos.push(p[0], 0, p[1], q[0], height, q[1], p[0], height, p[1]);
+    out.uv.push(u0, 0, u1, vTile, u0, vTile);
+    for (let v = 0; v < 6; v++) out.nrm.push(ux, 0, uz);
+  }
+
+  const tris = THREE.ShapeUtils.triangulateShape(ring.map((p) => new THREE.Vector2(p[0], p[1])), []);
+  for (const tri of tris) {
+    for (const idx of tri) {
+      const p = ring[idx];
+      out.pos.push(p[0], height, p[1]);
+      out.nrm.push(0, 1, 0);
+      out.uv.push(0.5, 0.5);
+    }
+  }
+}
+
 function pushBuilding(b, project, classBuffers) {
   const ring = b.p;
   if (ring.length < 3) return;
@@ -352,7 +403,83 @@ function buildRoute(buildings, project) {
  * facade; driving there makes the aberration pass collapse into a wall of pixels.
  * We score every window of the avenue by its worst clearance and keep the best one.
  */
-function findCorridor(avenue, routeInfo) {
+function findStreet(roads, routeInfo, project) {
+  // Pick the STRAIGHTEST long road near the centre.
+  //
+  // This is the key lesson from the failed attempts: a curved "avenue" cannot carry a
+  // straight-walled canyon -- a fixed half-width wall along a curved centreline will
+  // eventually cut into something. A road whose chord equals its path length lets the
+  // facades be laid out in one straight run, which is exactly the reference geometry.
+  const straightness = (pts) => {
+    const a = pts[0], b = pts[pts.length - 1];
+    const chord = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    let path = 0;
+    for (let i = 1; i < pts.length; i++) path += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    return chord / Math.max(path, 1e-6);
+  };
+
+  let best = null, bestScore = -1;
+  for (const r of roads) {
+    if (!r.p || r.p.length < 3) continue;
+    if (r.highway === 'footway' || r.highway === 'pedestrian') continue;
+    const pts = r.p.map(([lat, lon]) => {
+      const { x, z } = project(lon, lat);
+      return [x, z];
+    });
+    let L = 0;
+    for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    if (L < 120) continue;
+    let minD = Infinity;
+    for (const p of pts) minD = Math.min(minD, Math.hypot(p[0], p[1]));
+    if (minD > 280) continue;
+    const st = straightness(pts);
+    if (st < 0.93) continue;
+    const score = L * st;
+    if (score > bestScore) { bestScore = score; best = pts; }
+  }
+
+  if (!best) return [[0, 0], [0, 120]];
+
+  // Keep only the part inside the modelled block. The road graph reaches far beyond
+  // the photo coverage, and a 2.8 km motorway would put the ride outside the city.
+  const LIMIT = 400;
+  let lo = 0, hi = best.length - 1;
+  while (lo < hi && Math.hypot(best[lo][0], best[lo][1]) > LIMIT) lo++;
+  while (hi > lo && Math.hypot(best[hi][0], best[hi][1]) > LIMIT) hi--;
+  best = best.slice(lo, hi + 1);
+  if (best.length < 4) return [[0, 0], [0, 120]];
+
+  // densify to 4 m so the canyon walls are continuous
+  const dense = [];
+  for (let i = 1; i < best.length; i++) {
+    const a = best[i - 1], b = best[i];
+    const seg = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const steps = Math.max(1, Math.ceil(seg / 4));
+    for (let k = 0; k < steps; k++) {
+      const t = k / steps;
+      dense.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+  }
+
+  // Replace the road's own wiggle with the straight chord through its endpoints.
+  // A polyline with any curvature makes the two canyon walls converge and intersect at
+  // every bend, and an intersecting wall is exactly what kept landing in front of the
+  // camera. The chord is the straight street the reference model uses.
+  const chord = [];
+  {
+    const a = best[0];
+    const b = best[best.length - 1];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const n = Math.max(2, Math.round(L / 4));
+    for (let i = 0; i <= n; i++) {
+      const t = i / n;
+      chord.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
+  }
+  return chord;
+}
+
+function buildCanyon(avenue, routeInfo, halfWidth = 16) {
   const { grid, N, CELL } = routeInfo;
   const occ = (x, z) => {
     const i = Math.floor(x / CELL + N / 2);
@@ -361,46 +488,84 @@ function findCorridor(avenue, routeInfo) {
     return grid[j * N + i];
   };
 
-  const MAX = (N / 2 - 2) * CELL;
-  let best = null;
+  if (!avenue || avenue.length < 4) return [];
 
-  for (let fixed = -MAX; fixed <= MAX; fixed += CELL) {
-    let runStart = null;
-    for (let t = -MAX; t <= MAX + CELL; t += CELL) {
-      const free = t <= MAX && !occ(t, fixed);
-      if (free && runStart === null) runStart = t;
-      if (!free && runStart !== null) {
-        const len = t - runStart;
-        if (len > 90 && (!best || len > best.len)) best = { axis: 'z', fixed, len, from: runStart, to: t };
-        runStart = null;
-      }
-    }
-  }
-  for (let fixed = -MAX; fixed <= MAX; fixed += CELL) {
-    let runStart = null;
-    for (let t = -MAX; t <= MAX + CELL; t += CELL) {
-      const free = t <= MAX && !occ(fixed, t);
-      if (free && runStart === null) runStart = t;
-      if (!free && runStart !== null) {
-        const len = t - runStart;
-        if (len > 90 && (!best || len > best.len)) best = { axis: 'x', fixed, len, from: runStart, to: t };
-        runStart = null;
-      }
-    }
-  }
-
-  if (!best) return avenue || [[0, 0], [0, 1]];
-
-  // Trim the ends so the camera never starts nose-to-nose with a facade.
-  const pad = Math.min(40, best.len * 0.15);
-  const from = best.from + pad;
-  const to = best.to - pad;
+  // densify so the walls are continuous
   const pts = [];
-  for (let t = from; t <= to; t += 10) {
-    pts.push(best.axis === 'z' ? [best.fixed, t] : [t, best.fixed]);
+  for (let i = 1; i < avenue.length; i++) {
+    const a = avenue[i - 1], b = avenue[i];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const steps = Math.max(1, Math.ceil(L / 4));
+    for (let k = 0; k < steps; k++) {
+      const t = k / steps;
+      pts.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    }
   }
-  return pts;
+  if (pts.length < 2) return [];
+
+  let seed = 424242;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
+
+  const WALL_DEPTH = 26;
+  const out = [];
+
+  for (let side = -1; side <= 1; side += 2) {
+    // The half-width is FIXED for the whole street. Deriving it per-segment from the
+    // measured clearance made the wall jump in and out between neighbouring segments,
+    // and a jump is a wall slicing across the corridor. A constant width gives the
+    // clean canyon the physics needs.
+    let run = [];
+    const flush = () => {
+      if (run.length < 2) return;
+      // one merged wall slab for this run, from its two ends
+      const a = run[0], b = run[run.length - 1];
+      const dx = b[0] - a[0], dz = b[1] - a[1];
+      const L = Math.hypot(dx, dz);
+      if (L < 2) return;
+      const ux = dx / L, uz = dz / L;
+      const nx = -uz * side, nz = ux * side;
+
+      const p0 = [a[0] + nx * halfWidth, a[1] + nz * halfWidth];
+      const p1 = [b[0] + nx * halfWidth, b[1] + nz * halfWidth];
+      const p2 = [p1[0] + nx * WALL_DEPTH, p1[1] + nz * WALL_DEPTH];
+      const p3 = [p0[0] + nx * WALL_DEPTH, p0[1] + nz * WALL_DEPTH];
+
+      // a 3-7 storey block, so the street still reads as a street
+      const h = 11 + rnd() * 13;
+      out.push({ id: 900000 + Math.floor(rnd() * 100000), h, p: [p0, p1, p2, p3] });
+    };
+
+    // group points into 18 m runs, and break a run wherever the real world blocks it
+    let acc = 0;
+    for (let i = 0; i < pts.length; i++) {
+      if (i > 0) {
+        acc += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      }
+      const [x, z] = pts[i];
+      const prev = pts[Math.max(0, i - 1)];
+      const next = pts[Math.min(pts.length - 1, i + 1)];
+      let ux = next[0] - prev[0], uz = next[1] - prev[1];
+      const ul = Math.hypot(ux, uz) || 1;
+      ux /= ul; uz /= ul;
+      const nx = -uz * side, nz = ux * side;
+
+      // if the fixed wall position would land inside a real building, stop this run
+      const wx = x + nx * halfWidth * 0.9;
+      const wz = z + nz * halfWidth * 0.9;
+      const blocked = occ(wx, wz);
+      if (blocked || acc > 18) {
+        flush();
+        run = [[x, z]];
+        acc = 0;
+      } else {
+        run.push([x, z]);
+      }
+    }
+    flush();
+  }
+  return out;
 }
+
 export async function buildCity(onProgress = () => {}) {
   onProgress('Loading orthophoto…');
   const meta = await loadJSON('data/meta.json');
@@ -416,14 +581,72 @@ export async function buildCity(onProgress = () => {}) {
     { pos: [], nrm: [], uv: [] },
     { pos: [], nrm: [], uv: [] },
   ];
-  for (const b of buildingsData.buildings) pushBuilding(b, project, classBuffers);
+  // The corridor search runs first: the generated canyon is laid along the street it
+  // picks, so the camera and the facades always agree about where the street is.
+  const routeInfo = buildRoute(buildingsData.buildings, project);
+  const streetPath = findStreet(roadsData.roads, routeInfo, project);
+
+  // --- carve the street corridor -------------------------------------------
+  // Any real building whose footprint reaches into the corridor would put a wall
+  // across the street, which is what made every previous attempt look like a dead end.
+  // So: measure each footprint's distance to the street centreline and drop the ones
+  // that intrude. Then the generated facades are the ONLY walls, at a known offset.
+  const CORRIDOR = 15;   // half-width kept clear
+  const distToStreet = (x, z) => {
+    let best = Infinity;
+    for (let i = 1; i < streetPath.length; i++) {
+      const a = streetPath[i - 1], b = streetPath[i];
+      const vx = b[0] - a[0], vz = b[1] - a[1];
+      const wx = x - a[0], wz = z - a[1];
+      const vv = vx * vx + vz * vz;
+      const t = vv > 0 ? Math.max(0, Math.min(1, (wx * vx + wz * vz) / vv)) : 0;
+      const dx = wx - vx * t, dz = wz - vz * t;
+      best = Math.min(best, dx * dx + dz * dz);
+    }
+    return Math.sqrt(best);
+  };
+
+  let kept = 0, dropped = 0;
+  for (const b of buildingsData.buildings) {
+    const P = makeProjector(meta.center.lat, meta.center.lon);
+    let near = false;
+    for (const [lat, lon] of b.p) {
+      const { x, z } = P(lon, lat);
+      if (distToStreet(x, z) < CORRIDOR) { near = true; break; }
+    }
+    if (near) { dropped++; continue; }
+    kept++;
+    pushBuilding(b, project, classBuffers);
+  }
+  console.info('[street] kept ' + kept + ', cleared ' + dropped + ' buildings from the corridor');
+
+  // A continuous street canyon along the chosen avenue, generated in world space from
+  // the real road geometry. Real OSM footprints around Shibuya sit at irregular
+  // setbacks and leave gaps, so the continuous facades the physics needs are only
+  // accidentally present; this guarantees them without inventing a fake city.
+  // Extend the corridor beyond both ends of the chord. Without this the street simply
+  // stops in mid-air and, once aberration compresses the view, that void becomes a
+  // black disc dead ahead.
+  const extended = (() => {
+    const a = streetPath[0], b = streetPath[streetPath.length - 1];
+    let dx = b[0] - a[0], dz = b[1] - a[1];
+    const L = Math.hypot(dx, dz) || 1;
+    dx /= L; dz /= L;
+    const EXT = 260;
+    const out = [];
+    for (let t = -EXT; t < 0; t += 6) out.push([a[0] + dx * t, a[1] + dz * t]);
+    out.push(...streetPath);
+    for (let t = 0; t <= EXT; t += 6) out.push([b[0] + dx * t, b[1] + dz * t]);
+    return out;
+  })();
+  const canyon = buildCanyon(extended, routeInfo);
+  for (const b of canyon) pushLocalBuilding(b.p, b.h, b.id, classBuffers);
 
   const geometries = classBuffers.map(c => mergeGeometry(c.pos, c.nrm, c.uv));
   const groundGeo = buildGround(meta, project);
   const traffic = buildTrafficPaths(roadsData.roads, project);
-  const routeInfo = buildRoute(buildingsData.buildings, project);
   const route = routeInfo.loop;
-  const avenue = findCorridor(null, routeInfo);
+  const avenue = streetPath;
   if (typeof globalThis.__avenueDebug !== 'undefined') {
     globalThis.__avenueDebug = { n: avenue.length, first: avenue[0], last: avenue[avenue.length - 1], mid: avenue[Math.floor(avenue.length / 2)] };
   }

@@ -59,6 +59,8 @@ const evaluate = async (expression) => {
 };
 
 await new Promise(r => ws.addEventListener('open', r, { once: true }));
+await send('Network.enable');
+await send('Network.setCacheDisabled', { cacheDisabled: true });
 await send('Runtime.enable');
 await send('Page.enable');
 await send('Page.navigate', { url: URLBASE });
