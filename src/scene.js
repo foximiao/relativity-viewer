@@ -599,12 +599,15 @@ function buildCanyon(avenue, routeInfo, halfWidth = 16) {
 }
 
 export async function buildCity(onProgress = () => {}) {
+  // Report real progress to the loading overlay. On a slow connection the tile phase
+  // is the long one, so the user should see it advancing rather than a frozen label.
   onProgress('Loading orthophoto…');
   const meta = await loadJSON('data/meta.json');
   const buildingsData = await loadJSON('data/osm_buildings.json');
   const roadsData = await loadJSON('data/osm_roads.json');
   const project = makeProjector(meta.center.lat, meta.center.lon);
 
+  onProgress('正在加载舒谷街区数据… / Loading Shibuya block…');
   const ground = await buildGroundTexture(meta);
   onProgress('Extruding buildings…');
 
