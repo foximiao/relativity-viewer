@@ -55,14 +55,23 @@ async function buildGroundTexture(meta) {
   let cursor = 0;
   const drawTile = (t) => new Promise((resolve) => {
     const img = new Image();
-    const done = () => resolve();
+    // The timeout MUST be cleared on the success path. Leaving it armed meant every
+    // tile resolved immediately but the promise still waited out its full 15 s window,
+    // so 49 tiles took ~60 s to "finish" even on a fast connection.
+    let timer = null;
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) clearTimeout(timer);
+      resolve();
+    };
     img.onload = () => {
       try { ctx.drawImage(img, (t.x - x0) * TILE, (t.y - y0) * TILE); } catch (e) { /* ignore */ }
-      done();
+      finish();
     };
-    img.onerror = () => { console.warn('[tile] failed', t.url); done(); };
-    // never let one tile hold up the scene
-    setTimeout(done, 15000);
+    img.onerror = () => { console.warn('[tile] failed', t.url); finish(); };
+    timer = setTimeout(finish, 15000);
     img.src = t.url;
   });
 
