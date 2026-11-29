@@ -25,7 +25,7 @@ export class Walker {
     this.pitch = 0;
     this.velocity = new THREE.Vector3();
     this.position = new THREE.Vector3(0, 0, 0);
-    this.eyeHeight = 3.4;
+    this.eyeHeight = 1.75;
     this.enabled = true;
 
     this.keys = new Set();
@@ -55,20 +55,38 @@ export class Walker {
 
     const a = path[0];
     const b = path[path.length - 1];
-    const yaw = Math.atan2(-(b[0] - a[0]), -(b[1] - a[1]));
+    const defaultYaw = Math.atan2(-(b[0] - a[0]), -(b[1] - a[1]));
 
-    // search outward from the middle for a clear spot
-    const mid = Math.floor(path.length / 2);
-    let best = null;
-    for (let offset = 0; offset < path.length; offset++) {
-      const candidates = [mid + offset, mid - offset];
-      for (let ci = 0; ci < candidates.length; ci++) {
-        const idx = candidates[ci];
-        if (idx < 0 || idx >= path.length) continue;
-        const p = path[idx];
-        if (!this.blocked(p[0], p[1])) { best = p; break; }
+    // Pick the point with the LONGEST open view down the corridor, not merely a point
+    // that is not inside a wall. The old test only checked the footprint, so the camera
+    // could spawn in a clear pocket three metres from a facade -- which is exactly how a
+    // wall ends up filling the screen.
+    const forwardClear = (x, z, yaw) => {
+      const dx = -Math.sin(yaw), dz = -Math.cos(yaw);
+      for (var d = 3; d <= 220; d += 3) {
+        if (this.blocked(x + dx * d, z + dz * d)) return d;
       }
-      if (best) break;
+      return 220;
+    };
+
+    // Scan every candidate point in every direction and keep the best (point, heading).
+    //
+    // Following the avenue tangent was not enough: the centreline runs into a block
+    // corner at both ends, so the tangent often points straight at a facade. Asking
+    // "from where, looking which way, can I see furthest?" is the question a street view
+    // actually needs.
+    let best = null;
+    let bestScore = -1;
+    for (var i = 0; i < path.length; i++) {
+      var p = path[i];
+      if (this.blocked(p[0], p[1])) continue;
+      for (var a2 = 0; a2 < 32; a2++) {
+        var yaw2 = (a2 / 32) * Math.PI * 2;
+        var reach = forwardClear(p[0], p[1], yaw2);
+        if (reach > bestScore) { bestScore = reach; best = { p: p, yaw: yaw2 }; }
+        if (bestScore >= 200) break;
+      }
+      if (bestScore >= 200) break;
     }
 
     if (!best) {
@@ -82,10 +100,17 @@ export class Walker {
       }
     }
 
-    const p = best || path[mid];
-    this.position.set(p[0], 0, p[1]);
-    this.yaw = yaw;
-    this.pitch = 0;
+    if (best && best.p) {
+      this.position.set(best.p[0], 0, best.p[1]);
+      this.yaw = best.yaw;
+    } else {
+      var mid = Math.floor(path.length / 2);
+      this.position.set(path[mid][0], 0, path[mid][1]);
+      this.yaw = defaultYaw;
+    }
+    // Look slightly down: at eye height a level gaze puts the horizon dead centre and
+    // wastes the upper half of the frame on sky.
+    this.pitch = -0.06;
   }
 
   _bind() {

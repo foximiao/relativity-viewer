@@ -56,11 +56,22 @@ export function mountUI(container, state, opts = {}) {
   titles.append(h1, sub);
 
   const langBtn = el('button', 'icon-btn', lang() === 'zh' ? 'EN' : '中');
-  langBtn.title = 'Switch language';
+  langBtn.title = 'Switch language / 切换语言';
   langBtn.addEventListener('click', () => {
     state.set({ lang: lang() === 'zh' ? 'en' : 'zh' });
   });
-  header.append(titles, langBtn);
+
+  // Collapse lives in the header because the header is the only part still visible
+  // when collapsed. Putting it in the footer made the panel impossible to reopen.
+  const collapseBtn = el('button', 'icon-btn fold', '−');
+  collapseBtn.title = '收起 / 展开';
+  collapseBtn.addEventListener('click', () => {
+    const nowCollapsed = root.classList.toggle('collapsed');
+    collapseBtn.textContent = nowCollapsed ? '+' : '−';
+    collapseBtn.title = nowCollapsed ? '展开' : '收起';
+  });
+
+  header.append(titles, langBtn, collapseBtn);
   root.appendChild(header);
 
   const body = el('div', 'panel-body');
@@ -197,12 +208,7 @@ export function mountUI(container, state, opts = {}) {
     state.set({ paused: !state.paused });
     pauseBtn.textContent = t(lang(), state.paused ? 'resume' : 'pause');
   });
-  const collapseBtn = el('button', 'btn ghost', t(lang(), 'close'));
-  collapseBtn.addEventListener('click', () => {
-    root.classList.toggle('collapsed');
-    collapseBtn.textContent = t(lang(), root.classList.contains('collapsed') ? 'open' : 'close');
-  });
-  foot.append(resetBtn, pauseBtn, collapseBtn);
+  foot.append(resetBtn, pauseBtn);
   root.appendChild(foot);
 
   container.appendChild(root);
@@ -236,7 +242,6 @@ export function mountUI(container, state, opts = {}) {
     for (let i = 1; i <= 6; i++) consList.appendChild(el('li', null, t(lang(), 'consequence.' + i)));
     for (const { lab, key } of Object.values(metricNodes)) lab.textContent = t(lang(), key);
     resetBtn.textContent = t(lang(), 'reset');
-    collapseBtn.textContent = t(lang(), root.classList.contains('collapsed') ? 'open' : 'close');
   }
 
   function section(parent, titleFn) {

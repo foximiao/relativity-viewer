@@ -117,7 +117,7 @@ function buildGround(meta, project) {
  * Identical geometry to pushBuilding but skips the lat/lon projection, so the
  * generated street walls can be authored directly in world space.
  */
-function pushLocalBuilding(pts, h, id, classBuffers) {
+function pushLocalBuilding(pts, h, id, classBuffers, roof) {
   if (pts.length < 3) return;
   let area = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -150,18 +150,18 @@ function pushLocalBuilding(pts, h, id, classBuffers) {
     for (let v = 0; v < 6; v++) out.nrm.push(ux, 0, uz);
   }
 
+  // roof into its own buffer (see pushBuilding)
   const tris = THREE.ShapeUtils.triangulateShape(ring.map((p) => new THREE.Vector2(p[0], p[1])), []);
   for (const tri of tris) {
     for (const idx of tri) {
       const p = ring[idx];
-      out.pos.push(p[0], height, p[1]);
-      out.nrm.push(0, 1, 0);
-      out.uv.push(0.5, 0.5);
+      roof.pos.push(p[0], height, p[1]);
+      roof.nrm.push(0, 1, 0);
     }
   }
 }
 
-function pushBuilding(b, project, classBuffers) {
+function pushBuilding(b, project, classBuffers, roof) {
   const ring = b.p;
   if (ring.length < 3) return;
 
@@ -206,14 +206,14 @@ function pushBuilding(b, project, classBuffers) {
     for (let v = 0; v < 6; v++) out.nrm.push(ux, 0, uz);
   }
 
-  // roof
+  // Roof into its own buffer. Sampling the facade atlas at uv (0.5, 0.5) landed on a
+  // dark window texel, which made every building read as a black slab from above.
   const tris = THREE.ShapeUtils.triangulateShape(pts, []);
   for (const tri of tris) {
     for (const idx of tri) {
       const p = pts[idx];
-      out.pos.push(p.x, h, p.y);
-      out.nrm.push(0, 1, 0);
-      out.uv.push(0.5, 0.5);
+      roof.pos.push(p.x, h, p.y);
+      roof.nrm.push(0, 1, 0);
     }
   }
 }
@@ -511,7 +511,7 @@ function findStreet(roads, routeInfo, project) {
   return chord;
 }
 
-function buildCanyon(avenue, routeInfo, halfWidth = 16) {
+function buildCanyon(avenue, routeInfo, halfWidth = 30) {
   const { grid, N, CELL } = routeInfo;
   const occ = (x, z) => {
     const i = Math.floor(x / CELL + N / 2);
@@ -557,13 +557,18 @@ function buildCanyon(avenue, routeInfo, halfWidth = 16) {
       const ux = dx / L, uz = dz / L;
       const nx = -uz * side, nz = ux * side;
 
-      const p0 = [a[0] + nx * halfWidth, a[1] + nz * halfWidth];
-      const p1 = [b[0] + nx * halfWidth, b[1] + nz * halfWidth];
+      // Overlap consecutive slabs along the street direction. Without the overlap a
+      // 1-pixel gap opens between neighbours and reads as a dark vertical seam down
+      // every facade.
+      const OVER = 1.5;
+      const ux2 = dx / L, uz2 = dz / L;
+      const p0 = [a[0] + nx * halfWidth - ux2 * OVER, a[1] + nz * halfWidth - uz2 * OVER];
+      const p1 = [b[0] + nx * halfWidth + ux2 * OVER, b[1] + nz * halfWidth + uz2 * OVER];
       const p2 = [p1[0] + nx * WALL_DEPTH, p1[1] + nz * WALL_DEPTH];
       const p3 = [p0[0] + nx * WALL_DEPTH, p0[1] + nz * WALL_DEPTH];
 
-      // a 3-7 storey block, so the street still reads as a street
-      const h = 11 + rnd() * 13;
+      // Vary the height, but keep it in a range that still reads as a street wall.
+      const h = 24 + rnd() * 18;
       out.push({ id: 900000 + Math.floor(rnd() * 100000), h, p: [p0, p1, p2, p3] });
     };
 
@@ -611,6 +616,9 @@ export async function buildCity(onProgress = () => {}) {
   const ground = await buildGroundTexture(meta);
   onProgress('Extruding buildings…');
 
+  // Roofs are their own mesh so they can have a flat material.
+  const roof = { pos: [], nrm: [] };
+
   const classBuffers = [
     { pos: [], nrm: [], uv: [] },
     { pos: [], nrm: [], uv: [] },
@@ -626,7 +634,9 @@ export async function buildCity(onProgress = () => {}) {
   // across the street, which is what made every previous attempt look like a dead end.
   // So: measure each footprint's distance to the street centreline and drop the ones
   // that intrude. Then the generated facades are the ONLY walls, at a known offset.
-  const CORRIDOR = 15;   // half-width kept clear
+  // Must be wider than buildCanyon's halfWidth (30 m) so no real footprint pokes
+  // through the generated street.
+  const CORRIDOR = 34;   // half-width kept clear
   const distToStreet = (x, z) => {
     let best = Infinity;
     for (let i = 1; i < streetPath.length; i++) {
@@ -651,7 +661,7 @@ export async function buildCity(onProgress = () => {}) {
     }
     if (near) { dropped++; continue; }
     kept++;
-    pushBuilding(b, project, classBuffers);
+    pushBuilding(b, project, classBuffers, roof);
   }
   console.info('[street] kept ' + kept + ', cleared ' + dropped + ' buildings from the corridor');
 
@@ -675,9 +685,50 @@ export async function buildCity(onProgress = () => {}) {
     return out;
   })();
   const canyon = buildCanyon(extended, routeInfo);
-  for (const b of canyon) pushLocalBuilding(b.p, b.h, b.id, classBuffers);
+  for (const b of canyon) pushLocalBuilding(b.p, b.h, b.id, classBuffers, roof);
+
+  // The generated canyon walls must go into the occupancy grid too.
+  //
+  // The grid was built from the OSM footprints only, so it did not know about the walls
+  // this file generates. Collision, spawn selection and every "is the view clear?" test
+  // therefore reported an open corridor while the camera was standing in front of a wall
+  // -- which is exactly why the site opened staring at a facade.
+  {
+    const { grid, N, CELL } = routeInfo;
+    const mark = (x, z) => {
+      const i = Math.floor(x / CELL + N / 2);
+      const j = Math.floor(z / CELL + N / 2);
+      if (i >= 0 && i < N && j >= 0 && j < N) grid[j * N + i] = 1;
+    };
+    for (const wall of canyon) {
+      const ring = wall.p;
+      if (!ring || ring.length < 3) continue;
+      let minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
+      for (const q of ring) {
+        if (q[0] < minx) minx = q[0];
+        if (q[0] > maxx) maxx = q[0];
+        if (q[1] < minz) minz = q[1];
+        if (q[1] > maxz) maxz = q[1];
+      }
+      for (let x = minx; x <= maxx; x += CELL * 0.5) {
+        for (let z = minz; z <= maxz; z += CELL * 0.5) {
+          let inside = false;
+          for (let i2 = 0, j2 = ring.length - 1; i2 < ring.length; j2 = i2++) {
+            const xi = ring[i2][0], zi = ring[i2][1];
+            const xj = ring[j2][0], zj = ring[j2][1];
+            if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / (zj - zi) + xi)) inside = !inside;
+          }
+          if (inside) mark(x, z);
+        }
+      }
+    }
+  }
 
   const geometries = classBuffers.map(c => mergeGeometry(c.pos, c.nrm, c.uv));
+  const roofGeo = new THREE.BufferGeometry();
+  roofGeo.setAttribute("position", new THREE.Float32BufferAttribute(roof.pos, 3));
+  roofGeo.setAttribute("normal", new THREE.Float32BufferAttribute(roof.nrm, 3));
+  roofGeo.computeBoundingSphere();
   const groundGeo = buildGround(meta, project);
   const traffic = buildTrafficPaths(roadsData.roads, project);
   const route = routeInfo.loop;
@@ -691,6 +742,7 @@ export async function buildCity(onProgress = () => {}) {
     groundTex: ground.texture,
     groundGeo,
     buildingGeometries: geometries,
+    roofGeometry: roofGeo,
     traffic,
     route,
     avenue,

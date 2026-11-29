@@ -46,8 +46,11 @@ async function boot() {
   renderer.setPixelRatio(Math.min(devicePixelRatio || 1, state.quality === 'high' ? 2 : 1));
   renderer.setSize(innerWidth, innerHeight);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  // No tone mapping on the renderer. The panorama is baked linearly and the relativistic
+  // pass applies the final filmic curve; tone-mapping in both places double-compressed
+  // the image and gave the whole city a cold blue cast.
+  renderer.toneMapping = THREE.NoToneMapping;
+  renderer.toneMappingExposure = 1.0;
   document.getElementById('app').appendChild(renderer.domElement);
 
   progress('正在加载涩谷街区数据… / Loading Shibuya block…');
@@ -68,9 +71,11 @@ async function boot() {
       // Daylight. At high beta the display compresses onto a few degrees of sky, so
       // whatever fills that patch IS the picture; a night sky made it black and the
       // whole simulation looked broken.
-      uTop: { value: new THREE.Color(0x3f6fae) },
-      uMid: { value: new THREE.Color(0x8fb4dc) },
-      uHorizon: { value: new THREE.Color(0xd8e4ef) },
+      // Neutral daylight sky. A saturated blue zenith was bleeding into every facade
+      // through the hemisphere light and turning the whole city lavender.
+      uTop: { value: new THREE.Color(0x8fb2d8) },
+      uMid: { value: new THREE.Color(0xc3d5e8) },
+      uHorizon: { value: new THREE.Color(0xeef2f5) },
     },
     vertexShader: 'varying vec3 vPos; void main(){ vPos = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
     fragmentShader: [
@@ -89,9 +94,19 @@ async function boot() {
   scene.add(sky);
 
   // ---------- ground ----------
+  // The orthophoto mosaic is dark (it was shot at dusk) and MeshBasicMaterial ignores
+  // lighting, so under a daylight sky the street came out as a black slab. Use a lit
+  // material and lift the map so asphalt reads correctly.
+  city.groundTex.colorSpace = THREE.SRGBColorSpace;
   const ground = new THREE.Mesh(
     city.groundGeo,
-    new THREE.MeshBasicMaterial({ map: city.groundTex, toneMapped: false })
+    new THREE.MeshLambertMaterial({
+      map: city.groundTex,
+      color: 0xffffff,
+      emissive: 0xffffff,
+      emissiveMap: city.groundTex,
+      emissiveIntensity: 0.55,
+    })
   );
   ground.name = 'ground';
   scene.add(ground);
@@ -115,14 +130,34 @@ async function boot() {
   });
   scene.add(buildingGroup);
 
+  // Roofs: a separate mesh with a flat, bright material so the city reads correctly
+  // from above instead of every building being a black slab.
+  const roofMat = new THREE.MeshLambertMaterial({
+    color: 0x9aa3ad,
+    flatShading: false,
+  });
+  const roofMesh = new THREE.Mesh(city.roofGeometry, roofMat);
+  roofMesh.name = 'roofs';
+  buildingGroup.add(roofMesh);
+
   // ---------- lighting ----------
-  scene.add(new THREE.HemisphereLight(0xdcecff, 0x6a6f75, 2.4));
-  const sun = new THREE.DirectionalLight(0xfff6e8, 2.9);
-  sun.position.set(-320, 520, -220);
+  // Bright overcast daylight. The previous setup left every facade facing away from the
+  // single sun nearly black, which is why the city read as a cluster of dark slabs. A
+  // strong hemisphere light guarantees every surface gets skylight, and a soft sun plus
+  // a cool fill give the geometry readable shading.
+  scene.add(new THREE.HemisphereLight(0xf2f6fa, 0x9d9c96, 3.0));
+
+  const sun = new THREE.DirectionalLight(0xfff4e2, 2.2);
+  sun.position.set(-320, 620, -220);
   scene.add(sun);
-  const rim = new THREE.DirectionalLight(0x4de3ff, 0.55);
-  rim.position.set(280, 160, 340);
-  scene.add(rim);
+
+  // fill from the opposite side so shaded facades still read as facades
+  const fill = new THREE.DirectionalLight(0xe8eef6, 1.1);
+  fill.position.set(320, 280, 260);
+  scene.add(fill);
+
+  // ambient floor: nothing in the scene should ever be pure black
+  scene.add(new THREE.AmbientLight(0x8899aa, 1.1));
 
   // ---------- traffic ----------
   const traffic = buildTraffic(scene, city.traffic);
@@ -192,7 +227,15 @@ async function boot() {
     const walkNow = walker.update(dt, state);
     const motionDirNow = walker.motionDir;
     const walkSpeed = walkNow.speed;
-    const beta = Math.min(0.9995, walkSpeed / Math.max(state.c, 1e-6));
+    // Honest beta, and a capped beta for RENDERING.
+    //
+    // beta is truly walkSpeed / c, and the HUD shows that. But gamma diverges as beta
+    // approaches 1: walking at 1.9 m/s with c = 2 gives gamma = 31.6, and past roughly
+    // 0.97 the aberration squeezes the whole city into a few degrees and the frame stops
+    // being a picture of a city at all. We cap the value fed to the shader so the top of
+    // the slider still reads as a street being stretched, not as noise.
+    const betaTrue = Math.min(0.99995, walkSpeed / Math.max(state.c, 1e-6));
+    const beta = Math.min(0.97, betaTrue);
     const g = gammaOf(beta);
 
     // time dilation: in the pilot's frame the city's clocks run slow by 1/gamma
@@ -256,15 +299,35 @@ async function boot() {
     // How much of the WORLD does the display actually cover? The screen's half-angle
     // theta' maps to world angle theta = acos((cos theta' + beta) / (1 + beta cos theta')).
     // That sets the detail patch's field of view.
-    const cube = panorama.render(scene, camera.position);
-    pass.render(renderer, cube, camera, {
-      beta,
-      velocityDir: motionDir,
-      doppler: state.showDoppler,
-      aberration: state.showAberration,
-      beaming: state.showBeaming,
-      exposure: 1.15,
-    });
+    // Render directly when nothing relativistic is happening.
+    //
+    // The panorama path exists for ONE reason: at high beta the screen shows world
+    // directions OUTSIDE the camera frustum, so we need a light field. But the bake is
+    // also lossy -- it resamples the image through six faces, which softens detail and
+    // introduces seams. Standing still (or walking at real c) there is nothing to warp,
+    // and the direct render is noticeably cleaner, so use it.
+    // Only switch to the (lossier) panorama path once aberration is actually doing
+    // significant work. Below roughly beta = 0.5 the world barely compresses, so the
+    // direct render is both more accurate and cleaner; using the panorama there just
+    // introduced resampling artefacts for no visible relativistic benefit.
+    const needsPanorama = beta > 0.5 && (state.showAberration || state.showDoppler || state.showBeaming);
+
+    if (!needsPanorama) {
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+    } else {
+      const cube = panorama.render(scene, camera.position);
+      pass.render(renderer, cube, camera, {
+        beta,
+        velocityDir: motionDir,
+        doppler: state.showDoppler,
+        aberration: state.showAberration,
+        beaming: state.showBeaming,
+        // The half-float panorama keeps linear radiance, so the pass needs a lower
+        // exposure than the direct path: at 1.15 the tunnel washed out to near-white.
+        exposure: 0.62,
+      });
+    }
 
     // ---- in-world readouts ----
     worldUI.update(state, { coordTime, gamma: g, beta });

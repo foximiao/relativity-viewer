@@ -33,7 +33,7 @@ html, body {
 #ui {
   position: fixed;
   top: 16px;
-  right: 16px;
+  left: 16px;
   bottom: 16px;
   width: 348px;
   pointer-events: none;
@@ -93,6 +93,14 @@ html, body {
   transition: background 0.16s, border-color 0.16s;
 }
 .icon-btn:hover { background: var(--accent-soft); border-color: var(--accent); }
+.icon-btn.fold {
+  font-size: 14px;
+  line-height: 1;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
 
 .panel-body {
   overflow-y: auto;
@@ -364,6 +372,8 @@ html, body {
 .panel.collapsed .panel-body,
 .panel.collapsed .panel-foot { display: none; }
 .panel.collapsed .panel-head { border-bottom: none; }
+.panel.collapsed .subtitle { display: none; }
+.panel.collapsed { max-height: none; }
 
 /* ---------------- loading ---------------- */
 #loading {

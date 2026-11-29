@@ -39,82 +39,67 @@ varying vec2 vUv;
 
 uniform sampler2D tFwd, tRight, tBack, tLeft, tUp, tDown;
 
+// Frame bases taken from the ACTUAL three.js camera matrices for each face.
+// Using anything else means adjacent faces do not line up at the 45-degree boundaries,
+// which shows up as vertical seams down the image.
+const vec3 FWD_R = vec3(1.0, 0.0, 0.0);
+const vec3 FWD_U = vec3(0.0, 1.0, 0.0);
+const vec3 RIGHT_R = vec3(0.0, 0.0, 1.0);
+const vec3 RIGHT_U = vec3(0.0, 1.0, 0.0);
+const vec3 BACK_R = vec3(-1.0, 0.0, 0.0);
+const vec3 BACK_U = vec3(0.0, 1.0, 0.0);
+const vec3 LEFT_R = vec3(0.0, 0.0, -1.0);
+const vec3 LEFT_U = vec3(0.0, 1.0, 0.0);
+const vec3 UP_R = vec3(1.0, 0.0, 0.0);
+const vec3 UP_U = vec3(0.0, 0.0, 1.0);
+const vec3 DOWN_R = vec3(1.0, 0.0, 0.0);
+const vec3 DOWN_U = vec3(0.0, 0.0, -1.0);
+
 void main() {
   float lon = (vUv.x - 0.5) * 6.283185307179586;
   float lat = (vUv.y - 0.5) * 3.141592653589793;
   vec3 d = normalize(vec3(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon)));
 
   float ax = abs(d.x), ay = abs(d.y), az = abs(d.z);
+
+  // Blend between faces instead of switching abruptly at the dominant axis: a hard
+  // switch puts a one-pixel discontinuity wherever the ordering flips, which is what
+  // produced visible vertical seams.
+  float wFwd = pow(max(0.0, -d.z), 12.0);
+  float wBack = pow(max(0.0, d.z), 12.0);
+  float wRight = pow(max(0.0, d.x), 12.0);
+  float wLeft = pow(max(0.0, -d.x), 12.0);
+  float wUp = pow(max(0.0, d.y), 12.0);
+  float wDown = pow(max(0.0, -d.y), 12.0);
+  float wsum = max(wFwd + wBack + wRight + wLeft + wUp + wDown, 1e-6);
+
+  // Maps a 90-degree projection onto the 94-degree face render.
+  const float SCALE = 0.9656887748;
+
+  vec3 acc = vec3(0.0);
   vec2 uv;
-  float face;
 
-  // Each face camera looks along dir with up. Its screen axes are:
-  //   right = normalize(cross(up, -dir))  -- three.js camera right is +X of its local
-  //                                        frame, and the camera looks down local -Z)
-  //   upCam is the camera local +Y
-  // A direction d projects to that face as p = (dot(d,right), dot(d,upCam)) / dot(d,dir)
-  // and then uv = p * 0.5 + 0.5.
-  if (ay >= ax && ay >= az) {
-    if (d.y > 0.0) {                       // up face: dir=+Y, up=+Z, right=+X
-      vec3 right = vec3(1.0, 0.0, 0.0);
-      vec3 upc = vec3(0.0, 0.0, 1.0);
-      uv = vec2(dot(d, right), dot(d, upc)) / ay;
-      face = 4.0;
-    } else {                               // down face: dir=-Y, up=-Z
-      vec3 right = vec3(1.0, 0.0, 0.0);
-      vec3 upc = vec3(0.0, 0.0, -1.0);
-      uv = vec2(dot(d, right), dot(d, upc)) / ay;
-      face = 5.0;
-    }
-  } else if (ax >= az) {
-    if (d.x > 0.0) {                       // right face: dir=+X, up=+Y, right=+Z
-      vec3 right = vec3(0.0, 0.0, 1.0);
-      vec3 upc = vec3(0.0, 1.0, 0.0);
-      uv = vec2(dot(d, right), dot(d, upc)) / ax;
-      face = 1.0;
-    } else {                               // left face: dir=-X, up=+Y, right=-Z
-      vec3 right = vec3(0.0, 0.0, -1.0);
-      vec3 upc = vec3(0.0, 1.0, 0.0);
-      uv = vec2(dot(d, right), dot(d, upc)) / ax;
-      face = 3.0;
-    }
-  } else {
-    if (d.z < 0.0) {                       // forward face: dir=-Z, up=+Y
-      vec3 right = vec3(1.0, 0.0, 0.0);
-      vec3 upc = vec3(0.0, 1.0, 0.0);
-      uv = vec2(dot(d, right), dot(d, upc)) / az;
-      face = 0.0;
-    } else {                               // back face: dir=+Z, up=+Y
-      vec3 right = vec3(-1.0, 0.0, 0.0);
-      vec3 upc = vec3(0.0, 1.0, 0.0);
-      uv = vec2(dot(d, right), dot(d, upc)) / az;
-      face = 2.0;
-    }
-  }
+  uv = clamp(vec2(dot(d, FWD_R), dot(d, FWD_U)) / max(az, 1e-4) * SCALE * 0.5 + 0.5, vec2(0.004), vec2(0.996));
+  acc += texture2D(tFwd, uv).rgb * (wFwd / wsum);
 
-  // uv holds a 90-degree projection (component = d_perp / d_axis, in [-1,1]).
-  // The face is rendered at 94 degrees, i.e. tan(47) half-extent, so a 90-degree
-  // point sits at tan(45)/tan(47) of the half-width. Rescale to land exactly on the
-  // rendered pixels instead of its edges, which is what removes the seams.
-  uv *= 1.0 / tan(radians(47.0));
-  uv = uv * 0.5 + 0.5;
-  // A face render only covers 90 degrees; near the boundary the bilinear filter would
-  // read past the edge. Clamp inside so a seam can never show, then the 1-degree skirt
-  // we render means the clamp is still looking at real scene data.
-  vec2 fuv = clamp(uv, vec2(0.0035), vec2(0.9965));
+  uv = clamp(vec2(dot(d, BACK_R), dot(d, BACK_U)) / max(az, 1e-4) * SCALE * 0.5 + 0.5, vec2(0.004), vec2(0.996));
+  acc += texture2D(tBack, uv).rgb * (wBack / wsum);
 
-  vec3 col;
-  if (face < 0.5)      col = texture2D(tFwd,   fuv).rgb;
-  else if (face < 1.5) col = texture2D(tRight, fuv).rgb;
-  else if (face < 2.5) col = texture2D(tBack,  fuv).rgb;
-  else if (face < 3.5) col = texture2D(tLeft,  fuv).rgb;
-  else if (face < 4.5) col = texture2D(tUp,    fuv).rgb;
-  else                 col = texture2D(tDown,  fuv).rgb;
+  uv = clamp(vec2(dot(d, RIGHT_R), dot(d, RIGHT_U)) / max(ax, 1e-4) * SCALE * 0.5 + 0.5, vec2(0.004), vec2(0.996));
+  acc += texture2D(tRight, uv).rgb * (wRight / wsum);
 
-  // Inset by half a texel: at the poles longitude is undefined, so the very top and
-  // bottom rows alias into garbage when bilinearly filtered.
-  gl_FragColor = vec4(col, 1.0);
+  uv = clamp(vec2(dot(d, LEFT_R), dot(d, LEFT_U)) / max(ax, 1e-4) * SCALE * 0.5 + 0.5, vec2(0.004), vec2(0.996));
+  acc += texture2D(tLeft, uv).rgb * (wLeft / wsum);
+
+  uv = clamp(vec2(dot(d, UP_R), dot(d, UP_U)) / max(ay, 1e-4) * SCALE * 0.5 + 0.5, vec2(0.004), vec2(0.996));
+  acc += texture2D(tUp, uv).rgb * (wUp / wsum);
+
+  uv = clamp(vec2(dot(d, DOWN_R), dot(d, DOWN_U)) / max(ay, 1e-4) * SCALE * 0.5 + 0.5, vec2(0.004), vec2(0.996));
+  acc += texture2D(tDown, uv).rgb * (wDown / wsum);
+
+  gl_FragColor = vec4(acc, 1.0);
 }
+
 `;
 
 export class Panorama {

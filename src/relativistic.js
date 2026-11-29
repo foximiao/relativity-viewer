@@ -173,8 +173,13 @@ void main() {
   float beamShown = clamp(pow(clamp(D, 0.02, 40.0), 0.55), 0.35, 2.2);
   vec3 lit = col * tint * mix(1.0, beamShown, uBeaming);
 
-  // Filmic curve: monotonic, never a flat white plate.
+  // Filmic curve. This is the ONLY tone curve in the pipeline; the renderer's own tone
+  // mapping is disabled so the image is not compressed twice.
   lit = vec3(1.0) - exp(-lit * uExposure);
+
+  // Gentle white balance. The sky dome and the fill light are both cool, so without this
+  // the whole city drifts blue even at noon.
+  lit *= vec3(1.06, 1.0, 0.94);
 
   gl_FragColor = vec4(lit, 1.0);
 }

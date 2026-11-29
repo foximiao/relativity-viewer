@@ -1,4 +1,4 @@
-﻿// facades.js 鈥?tileable building facades.
+// facades.js 鈥?tileable building facades.
 //
 // OSM gives footprints and heights but no appearance. Each building gets a facade
 // class derived deterministically from its OSM id, so the same building always looks
@@ -17,9 +17,9 @@ function hash(n) {
 export const FACADE_CLASSES = ['glass', 'residential', 'commercial'];
 
 /** One tileable cell: 4 bays x 4 floors, seamless at the edges. */
-const CELL = 256;
-const BAYS = 6;
-const FLOORS = 6;
+const CELL = 512;
+const BAYS = 4;
+const FLOORS = 5;
 
 function drawTile(canvas, kind) {
   const ctx = canvas.getContext('2d');
@@ -29,11 +29,11 @@ function drawTile(canvas, kind) {
 
   let wall, winW, winH, litP, warm;
   if (kind === 0) {           // glass office tower
-    wall = '#3b4855'; winW = bayW * 0.56; winH = floorH * 0.46; litP = 0.30; warm = 0.55;
+    wall = '#d6d9dc'; winW = bayW * 0.40; winH = floorH * 0.34; litP = 0.16; warm = 0.55;
   } else if (kind === 1) {    // residential / low-rise
-    wall = '#5a5147'; winW = bayW * 0.34; winH = floorH * 0.44; litP = 0.42; warm = 0.75;
+    wall = '#ddd3c4'; winW = bayW * 0.28; winH = floorH * 0.34; litP = 0.20; warm = 0.75;
   } else {                    // commercial / retail, busier and brighter
-    wall = '#463c52'; winW = bayW * 0.62; winH = floorH * 0.34; litP = 0.58; warm = 0.35;
+    wall = '#d2ccd6'; winW = bayW * 0.44; winH = floorH * 0.28; litP = 0.22; warm = 0.35;
   }
 
   ctx.fillStyle = wall;
@@ -49,7 +49,7 @@ function drawTile(canvas, kind) {
   ctx.globalAlpha = 1;
 
   // floor slabs
-  ctx.fillStyle = 'rgba(0,0,0,0.32)';
+  ctx.fillStyle = 'rgba(0,0,0,0.12)';
   for (let f = 0; f < FLOORS; f++) ctx.fillRect(0, f * floorH, S, Math.max(2, floorH * 0.14));
 
   for (let f = 0; f < FLOORS; f++) {
@@ -59,32 +59,37 @@ function drawTile(canvas, kind) {
       const x = b * bayW + (bayW - winW) / 2;
       const y = f * floorH + floorH * 0.16;
       if (lit) {
+        // Warm interior, but close to neutral: an ember-orange window reads as a
+        // light leak in daylight and, multiplied over a facade, turned the whole city
+        // yellow.
         const w = hash(id * 5 + 23) * (1 - warm) + warm * 0.3;
-        const rr = Math.round(196 + w * 52);
-        const gg = Math.round(186 + (1 - w) * 42);
-        const bb = Math.round(128 + (1 - w) * 62);
+        const rr = Math.round(234 + w * 10);
+        const gg = Math.round(230 + (1 - w) * 8);
+        const bb = Math.round(218 + (1 - w) * 12);
         ctx.fillStyle = 'rgb(' + rr + ',' + gg + ',' + bb + ')';
       } else {
-        const d = 18 + Math.round(hash(id * 7 + 31) * 22);
-        ctx.fillStyle = 'rgb(' + d + ',' + (d + 7) + ',' + (d + 16) + ')';
+        // Neutral glass. The previous (d, d+10, d+22) had a strong blue lift which is
+        // what gave the city its lavender cast from the air.
+        const d = 150 + Math.round(hash(id * 7 + 31) * 40);
+        ctx.fillStyle = 'rgb(' + d + ',' + (d + 4) + ',' + (d + 9) + ')';
       }
       ctx.fillRect(x, y, winW, winH);
 
       // glass reflection band
       if (kind === 0) {
-        ctx.fillStyle = lit ? 'rgba(150,205,255,0.20)' : 'rgba(90,140,190,0.12)';
+        ctx.fillStyle = lit ? 'rgba(205,224,240,0.14)' : 'rgba(176,198,218,0.09)';
         ctx.fillRect(x, y, winW, winH * 0.30);
       }
       // mullion
       if (kind !== 1) {
-        ctx.fillStyle = 'rgba(0,0,0,0.30)';
+        ctx.fillStyle = 'rgba(0,0,0,0.16)';
         ctx.fillRect(x + winW * 0.5 - 1, y, 2, winH);
       }
     }
   }
 
   // vertical seams on the wall between bays (kept inside the tile so it repeats)
-  ctx.fillStyle = 'rgba(255,255,255,0.02)';
+  ctx.fillStyle = 'rgba(0,0,0,0.05)';
   for (let b = 0; b < BAYS; b++) ctx.fillRect(b * bayW, 0, 1, S);
 }
 
