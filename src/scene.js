@@ -39,17 +39,40 @@ async function buildGroundTexture(meta) {
   ctx.fillStyle = '#0d1014';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  const jobs = [];
+  // Load with a small concurrency limit. Firing 49 requests at once over a real
+  // network saturates the browser's per-host connection pool and, on GitHub Pages, the
+  // page could sit at "Loading orthophoto" for tens of seconds even though every tile
+  // is a 200. A bounded queue keeps it predictable, and each tile has its own timeout
+  // so one slow response cannot stall the whole scene.
+  const urls = [];
   for (let x = x0; x <= x1; x++) {
     for (let y = y0; y <= y1; y++) {
-      jobs.push(
-        loadImage('data/tiles/18_' + x + '_' + y + '.jpg')
-          .then(img => ctx.drawImage(img, (x - x0) * TILE, (y - y0) * TILE))
-          .catch(() => {})
-      );
+      urls.push({ x, y, url: 'data/tiles/18_' + x + '_' + y + '.jpg' });
     }
   }
-  await Promise.all(jobs);
+
+  const LIMIT = 6;
+  let cursor = 0;
+  const drawTile = (t) => new Promise((resolve) => {
+    const img = new Image();
+    const done = () => resolve();
+    img.onload = () => {
+      try { ctx.drawImage(img, (t.x - x0) * TILE, (t.y - y0) * TILE); } catch (e) { /* ignore */ }
+      done();
+    };
+    img.onerror = () => { console.warn('[tile] failed', t.url); done(); };
+    // never let one tile hold up the scene
+    setTimeout(done, 15000);
+    img.src = t.url;
+  });
+
+  const worker = async () => {
+    while (cursor < urls.length) {
+      const t = urls[cursor++];
+      await drawTile(t);
+    }
+  };
+  await Promise.all(Array.from({ length: LIMIT }, worker));
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
