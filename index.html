@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>相对论视觉 · 涩谷十字路口 / Relativity Viewer · Shibuya Crossing</title>
+<meta name="description" content="把光速调到 30 m/s，看真实的涩谷街区被相对论改写：光行延迟、多普勒频移、光行差、洛伦兹收缩、时间膨胀。A real 3D map of Shibuya Crossing where you can lower the speed of light and watch special relativity appear.">
+<meta name="color-scheme" content="dark">
+<meta property="og:title" content="相对论视觉 · 涩谷十字路口">
+<meta property="og:description" content="可调光速的真实 3D 街区。Lower the speed of light and watch the world bend.">
+<meta property="og:type" content="website">
+<link rel="stylesheet" href="styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='13' fill='none' stroke='%234de3ff' stroke-width='2'/><circle cx='16' cy='16' r='4' fill='%234de3ff'/></svg>">
+</head>
+<body>
+
+<div id="app"></div>
+<div id="ui"></div>
+
+<div id="loading">
+  <div class="loading-mark">RELATIVITY VIEWER</div>
+  <div class="loading-bar"></div>
+  <div class="loading-text">正在加载涩谷街区数据… / Loading Shibuya block…</div>
+</div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "./vendor/three.module.js"
+  }
+}
+</script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

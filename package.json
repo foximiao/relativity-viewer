@@ -1,0 +1,15 @@
+{
+  "name": "relativity-viewer",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A real-time special-relativistic view of Shibuya, built on real orthophoto and OpenStreetMap data.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "test": "node --test",
+    "serve": "node tools/serve.mjs"
+  }
+}
