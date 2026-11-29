@@ -95,48 +95,36 @@ export function mountUI(container, state, opts = {}) {
   // ---------------- velocity ----------------
   const vSec = section(body, () => t(lang(), 'panel.speed'));
   const vValue = el('div', 'big-value');
+  // Walking speed, in real metres per second. beta is NOT set directly any more: it is
+  // speed / c, computed each frame from how fast you are actually walking. That is what
+  // makes the slider meaningful — you walk, and the world bends by how fast you really go.
   const vSlider = el('input', 'slider');
   vSlider.type = 'range';
-  vSlider.min = '0';
-  vSlider.max = '0.999';
-  vSlider.step = '0.001';
-  vSlider.value = String(state.beta);
+  vSlider.min = '1.4';
+  vSlider.max = '60';
+  vSlider.step = '0.1';
+  vSlider.value = String(state.walkSpeed);
   vSlider.addEventListener('input', () => {
-    state.set({ beta: parseFloat(vSlider.value), autopilot: false });
+    state.set({ walkSpeed: parseFloat(vSlider.value) });
   });
 
   const vChips = el('div', 'chip-row');
-  for (const b0 of [0, 0.5, 0.9, 0.99, 0.999]) {
-    const b = el('button', 'chip', 'β ' + b0);
+  const SPEEDS = [['步行', 1.4], ['骑行', 6], ['开车', 25], ['飞快', 60]];
+  for (let i = 0; i < SPEEDS.length; i++) {
+    const label = SPEEDS[i][0], val = SPEEDS[i][1];
+    const b = el('button', 'chip', label);
     b.addEventListener('click', () => {
-      state.set({ beta: b0, autopilot: false });
-      vSlider.value = String(b0);
+      state.set({ walkSpeed: val });
+      vSlider.value = String(val);
     });
     vChips.appendChild(b);
   }
 
-  const autoLabel = el('label', 'toggle');
-  const autoBox = el('input');
-  autoBox.type = 'checkbox';
-  autoBox.checked = state.autopilot;
-  autoBox.addEventListener('change', () => state.set({ autopilot: autoBox.checked }));
-  autoLabel.append(autoBox, el('span', null, t(lang(), 'autopilot')));
+  const keysHint = el('p', 'hint', t(lang(), 'hint.walk'));
 
-  vSec.append(vValue, vSlider, vChips, autoLabel);
+  vSec.append(vValue, vSlider, vChips, keysHint);
 
-  // ---------------- view ----------------
-  const viewSec = section(body, () => t(lang(), 'panel.view'));
-  const viewRow = el('div', 'seg');
-  const mkSeg = (value, labelKey) => {
-    const b = el('button', 'seg-btn', t(lang(), labelKey));
-    b.dataset.value = value;
-    b.addEventListener('click', () => state.set({ viewMode: value }));
-    return b;
-  };
-  const segStreet = mkSeg('street', 'street');
-  const segAerial = mkSeg('aerial', 'aerial');
-  viewRow.append(segStreet, segAerial);
-  viewSec.appendChild(viewRow);
+  // The street/aerial switcher is gone: there is one free-roam view now.
 
   // ---------------- frame of reference ----------------
   const frameSec = section(body, () => t(lang(), 'panel.frame'));
@@ -222,11 +210,8 @@ export function mountUI(container, state, opts = {}) {
   // ---------------- state -> DOM ----------------
   function syncFromState() {
     cSlider.value = String(sliderTFromC(state.c));
-    vSlider.value = String(state.beta);
-    autoBox.checked = state.autopilot;
+    vSlider.value = String(state.walkSpeed);
     for (const { box, key } of fxBoxes) box.checked = !!state[key];
-    segStreet.classList.toggle('on', state.viewMode === 'street');
-    segAerial.classList.toggle('on', state.viewMode === 'aerial');
     fEarth.classList.toggle('on', state.frame === 'earth');
     fShip.classList.toggle('on', state.frame === 'ship');
     pauseBtn.textContent = t(lang(), state.paused ? 'resume' : 'pause');
@@ -240,9 +225,6 @@ export function mountUI(container, state, opts = {}) {
     cHint.textContent = t(lang(), 'panel.light.hint');
     const chips = presetRow.querySelectorAll('.chip');
     C_PRESETS.forEach(([k], i) => { if (chips[i]) chips[i].textContent = t(lang(), k); });
-    const segs = [segStreet, segAerial];
-    segs[0].textContent = t(lang(), 'street');
-    segs[1].textContent = t(lang(), 'aerial');
     fEarth.textContent = t(lang(), 'frame.earth');
     fShip.textContent = t(lang(), 'frame.ship');
     frameHint.textContent = t(lang(), 'frame.hint');
@@ -255,7 +237,6 @@ export function mountUI(container, state, opts = {}) {
     for (const { lab, key } of Object.values(metricNodes)) lab.textContent = t(lang(), key);
     resetBtn.textContent = t(lang(), 'reset');
     collapseBtn.textContent = t(lang(), root.classList.contains('collapsed') ? 'open' : 'close');
-    autoBox.nextSibling.textContent = t(lang(), 'autopilot');
   }
 
   function section(parent, titleFn) {
@@ -293,10 +274,13 @@ export function mountUI(container, state, opts = {}) {
     accum += dt;
     if (accum < 0.1) return; // ~10 Hz DOM writes
     accum = 0;
-    const g = m.gamma ?? gammaOf(state.beta);
+    const g = m.gamma ?? gammaOf(0);
     cValue.textContent = fmt(m.c, 0) + ' m/s';
     cValue.dataset.tone = Math.log10(m.c) < 3 ? 'hot' : Math.log10(m.c) < 6 ? 'warm' : 'cool';
-    vValue.textContent = 'β ' + (m.beta ?? 0).toFixed(3) + '  ·  γ ' + g.toFixed(3);
+    // Show the walking speed in m/s next to beta/gamma: the slider sets how fast you
+    // walk, and beta follows from beta = speed / c.
+    var shownSpeed = (state.c * (m.beta ?? 0));
+    vValue.textContent = shownSpeed.toFixed(1) + ' m/s  ·  β ' + (m.beta ?? 0).toFixed(3) + '  ·  γ ' + g.toFixed(3);
     metricNodes.v.val.textContent = fmt((m.beta ?? 0) * (m.c ?? 0), 0) + ' m/s';
     metricNodes.beta.val.textContent = (m.beta ?? 0).toFixed(4);
     metricNodes.gamma.val.textContent = g.toFixed(4);

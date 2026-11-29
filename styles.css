@@ -428,3 +428,46 @@ html, body {
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------------- free-roam affordances ---------------- */
+#crosshair {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 5px;
+  height: 5px;
+  margin: -2.5px 0 0 -2.5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: 5;
+}
+
+#walkhint {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  padding: 10px 18px;
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
+  color: var(--text);
+  background: rgba(8, 12, 18, 0.82);
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: none;
+  z-index: 6;
+  transition: opacity 0.8s ease;
+  white-space: nowrap;
+}
+#walkhint strong { color: var(--accent); font-weight: 650; }
+#walkhint.hidden { opacity: 0; }
+
+#app canvas.locked { cursor: none; }
+
+@media (max-width: 760px) {
+  #walkhint { bottom: auto; top: 12px; font-size: 11px; padding: 8px 14px; white-space: normal; max-width: 92vw; text-align: center; }
+}

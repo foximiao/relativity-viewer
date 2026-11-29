@@ -16,6 +16,7 @@ import { RelativisticPass } from './relativistic.js';
 import { Panorama } from './panorama.js';
 import { gamma as gammaOf, properTime, dopplerFactor } from './physics.js';
 import { buildFacadeTextures } from './facades.js';
+import { Walker } from './controls.js';
 import { mountUI } from './ui.js';
 
 const state = createState();
@@ -131,7 +132,8 @@ async function boot() {
 
   // ---------- camera ----------
   const camera = new THREE.PerspectiveCamera(46, innerWidth / innerHeight, 0.4, 7000);
-  const rig = new CameraRig(camera, city);
+  // Free-roam first-person controls. The city is yours to walk, not a rail.
+  const walker = new Walker(camera, city, renderer.domElement);
 
   const pass = new RelativisticPass(renderer);
 
@@ -146,8 +148,12 @@ async function boot() {
 
   if (loader) loader.classList.add('hidden');
 
+  // Fade the control hint once the player has actually moved.
+  const hintEl = document.getElementById('walkhint');
+  let hintTimer = null;
+
   // small debug handle: lets the headless smoke test drive the page
-  window.__relativity = { state, city, camera, rig, renderer, scene, panorama, pass };
+  window.__relativity = { state, city, camera, walker, renderer, scene, panorama, pass };
 
   // exposed for the headless smoke test and for anyone poking in devtools
   // ---------- loop ----------
@@ -178,7 +184,15 @@ async function boot() {
     // ---- who is moving? ----
     // Earth frame: the city is at rest and the pilot flies through it.
     // Ship frame: the city sweeps past the pilot (the pilot is at rest).
-    const beta = state.beta;
+    //
+    // beta comes from an ACTUAL walking speed: the slider sets how fast you walk, and
+    // beta = walkSpeed / c. With a real speed of light that is about 1e-8, so nothing
+    // happens; pull c down to walking pace and the world bends. Standing still gives
+    // beta = 0, so the city looks normal until you move — which is the point.
+    const walkNow = walker.update(dt, state);
+    const motionDirNow = walker.motionDir;
+    const walkSpeed = walkNow.speed;
+    const beta = Math.min(0.9995, walkSpeed / Math.max(state.c, 1e-6));
     const g = gammaOf(beta);
 
     // time dilation: in the pilot's frame the city's clocks run slow by 1/gamma
@@ -188,7 +202,11 @@ async function boot() {
       traffic.update(cityDt, state);
     }
 
-    rig.update(dt, state, city);
+    if (hintEl && !hintTimer && walkNow.speed > 0.2) {
+      hintTimer = setTimeout(() => hintEl.classList.add('hidden'), 1200);
+    }
+    const walk = walkNow;
+    const motionDir = motionDirNow;
 
     // ---- length contraction, along the world axis of motion ----
     // The scale is applied ABOUT THE CAMERA, not about the world origin: a moving
@@ -196,7 +214,14 @@ async function boot() {
     // their feet stays put while everything ahead piles up. Scaling about the origin
     // would instead suck the whole city into a pancake and leave the camera hanging
     // outside it.
-    const axis = rig.motionAxis;
+    // Which world axis dominates the player's motion? Contraction acts along the
+    // direction of travel, so we scale on the dominant axis about the camera.
+    const adx = Math.abs(motionDir.x);
+    const adz = Math.abs(motionDir.z);
+    const axis = adx > adz * 1.5 ? 'x' : adz > adx * 1.5 ? 'z' : null;
+    // Standing still means no aberration and no contraction: the world should look
+    // normal until you actually move or raise the speed slider.
+    const moveSpeed = walk ? walk.speed : 0;
     const k = state.showContraction && beta > 1e-4 ? 1 / g : 1;
     const cam = camera.position;
     if (axis === 'x') {
@@ -234,7 +259,7 @@ async function boot() {
     const cube = panorama.render(scene, camera.position);
     pass.render(renderer, cube, camera, {
       beta,
-      velocityDir: rig.velocityDir,
+      velocityDir: motionDir,
       doppler: state.showDoppler,
       aberration: state.showAberration,
       beaming: state.showBeaming,
@@ -405,174 +430,6 @@ function buildWorldUI(scene, city) {
       capMat.color.setRGB(0.30 * bright, 0.89 * bright, 1.0 * bright);
     },
   };
-}
-
-// ---------------------------------------------------------------------------
-// camera rig
-// ---------------------------------------------------------------------------
-class CameraRig {
-  constructor(camera, city) {
-    this.camera = camera;
-    this.city = city;
-    this.t = 0;
-    this.velocityDir = new THREE.Vector3(0, 0, -1);
-    this.motionAxis = 'z';
-    this.aerialPhase = 0;
-
-    // Follow the street the corridor search picked. The camera travels ALONG it,
-    // looking straight down the direction of motion, which is how Spacetime Travel's
-    // Tuebingen ride is framed: the street stretches away, the facades on both sides
-    // sweep into the forward view, and at high beta the road behind comes into sight.
-    const path = (city.avenue && city.avenue.length > 1) ? city.avenue : [[0, 0], [0, -1]];
-    this.path = path;
-    this.pathLen = 0;
-    this.cum = [0];
-    for (let i = 1; i < path.length; i++) {
-      this.pathLen += Math.hypot(path[i][0] - path[i - 1][0], path[i][1] - path[i - 1][1]);
-      this.cum.push(this.pathLen);
-    }
-    this.dist = 0;
-    this.speed = 12;
-    this.height = 3.4;
-
-    // Which stretch of this road is actually inside the carved corridor? Measure it
-    // from the occupancy grid instead of guessing a fraction: the ends of a real
-    // road run out of the cleared zone and put a facade in front of the camera.
-    {
-      const occ = city.occupancy;
-      const free = (x, z) => {
-        const i = Math.floor(x / occ.CELL + occ.N / 2);
-        const j = Math.floor(z / occ.CELL + occ.N / 2);
-        if (i < 0 || i >= occ.N || j < 0 || j >= occ.N) return false;
-        return occ.grid[j * occ.N + i] === 0;
-      };
-      const isOpen = (d) => {
-        const p = this.sampleAt(d);
-        // require the point and both shoulders to be clear
-        const nx = -p.tz, nz = p.tx;
-        return free(p.x, p.z) &&
-               free(p.x + nx * 10, p.z + nz * 10) &&
-               free(p.x - nx * 10, p.z - nz * 10);
-      };
-      // Score every candidate position by forward visibility over a +-30 deg fan.
-      // Counting clear sightlines is what makes a street "read": a point can be in the
-      // open and still face a corner, and that is what the earlier heuristics missed.
-      const axisX = this.axisX, axisZ = this.axisZ;
-      let bestD = 0, bestScore = -1;
-      for (let d = 4; d < this.pathLen - 4; d += 4) {
-        const p = this.sampleAt(d);
-        let score = 0;
-        for (let k = -3; k <= 3; k++) {
-          const a = k * (Math.PI / 24);            // -22.5 .. +22.5 deg
-          const ca = Math.cos(a), sa = Math.sin(a);
-          const dx = axisX * ca - axisZ * sa;
-          const dz = axisX * sa + axisZ * ca;
-          for (let t = 6; t <= 200; t += 6) {
-            if (!free(p.x + dx * t, p.z + dz * t)) break;
-            score += 1;
-          }
-        }
-        if (score > bestScore) { bestScore = score; bestD = d; }
-      }
-      // ride a window centred on the best point
-      const WIN = 60;
-      this.rideLo = Math.max(0, bestD - WIN);
-      this.rideHi = Math.min(this.pathLen, bestD + WIN);
-      if (this.rideHi - this.rideLo < 20) { this.rideLo = 0; this.rideHi = this.pathLen; }
-    }
-
-    // One dominant axis for the whole street, from its endpoints. Deriving the heading
-    // from local tangents is unstable on a densely sampled OSM polyline: at a kink the
-    // baseline straddles the corner and the camera ends up facing a facade.
-    {
-      // Direction of INCREASING arc length, which is the direction the ride actually
-      // travels. Taking it from the endpoints is not the same thing: the polyline may be
-      // stored in the opposite order, and then the camera would drive backwards while
-      // looking forwards, so half of every cycle would face the wrong way down the street.
-      const a = path[0];
-      const b = path[path.length - 1];
-      let ax = b[0] - a[0];
-      let az = b[1] - a[1];
-      const l = Math.hypot(ax, az) || 1;
-      this.axisX = ax / l;
-      this.axisZ = az / l;
-    }
-  }
-
-  sampleAt(d) {
-    const total = this.pathLen || 1;
-    const t = ((d % total) + total) % total;
-    let i = 1;
-    while (i < this.cum.length - 1 && this.cum[i] < t) i++;
-    const a = this.path[i - 1];
-    const b = this.path[Math.min(i, this.path.length - 1)];
-    const segLen = Math.max(this.cum[i] - this.cum[i - 1], 1e-6);
-    const k = Math.min(1, Math.max(0, (t - this.cum[i - 1]) / segLen));
-    return {
-      x: a[0] + (b[0] - a[0]) * k,
-      z: a[1] + (b[1] - a[1]) * k,
-      tx: (b[0] - a[0]) / segLen,
-      tz: (b[1] - a[1]) / segLen,
-    };
-  }
-
-  update(dt, state) {
-    this.t += dt;
-
-    if (state.viewMode === 'aerial') {
-      const R = 520;
-      this.aerialPhase += dt * 0.045;
-      const a = this.aerialPhase;
-      this.camera.position.set(Math.cos(a) * R, 360, Math.sin(a) * R);
-      this.camera.lookAt(0, 30, 0);
-      this.velocityDir.set(-Math.sin(a), 0, Math.cos(a)).normalize();
-      this.motionAxis = null;
-      this.camera.updateMatrixWorld();
-      return;
-    }
-
-    // Ride the middle of the street, always in the same direction, wrapping at the
-    // ends. Deriving the heading from the raw per-segment tangent is unstable: at a
-    // vertex where the polyline turns, the tangent can flip and the camera would face
-    // backwards down the street. Instead take a heading smoothed over a 40 m baseline,
-    // which is also what the real "camera looks down the road" framing needs.
-    // Only the middle half: the ends of a real road run out of the cleared corridor,
-    // and stepping outside it puts a building in front of the camera again.
-    const LO = this.rideLo;
-    const HI = this.rideHi;
-    // Travel one way only, wrapping at the end. A ping-pong reverses the gaze too, and
-    // half the cycle the camera then looks up a street the corridor was not carved for.
-    const span = Math.max(HI - LO, 1);
-    if (!state.paused) this.dist += this.speed * dt;
-    const d = LO + (((this.dist % span) + span) % span);
-    const p = this.sampleAt(d);
-
-    // The reference ride looks straight down the road; a single axis is both more
-    // stable than local tangents and more faithful to that framing.
-    let hx = this.axisX;
-    let hz = this.axisZ;
-
-    this.camera.position.set(p.x, this.height, p.z);
-    // Keep the gaze level: a pitched-up look-at drops the horizon and lets empty sky
-    // fill the frame, which is the last thing you want when the forward cone is about
-    // to be compressed to a sliver.
-    const lookAhead = 160;
-    this.camera.lookAt(p.x + hx * lookAhead, this.height, p.z + hz * lookAhead);
-
-    this.velocityDir.set(hx, 0, hz).normalize();
-    const adx = Math.abs(p.tx);
-    const adz = Math.abs(p.tz);
-    this.motionAxis = adx > adz * 2 ? 'x' : adz > adx * 2 ? 'z' : null;
-
-    if (state.autopilot) {
-      const period = 24;
-      const phase = (this.t % period) / period;
-      const tri = phase < 0.5 ? phase * 2 : (1 - phase) * 2;
-      state.set({ beta: Math.min(0.999, tri * 0.995) }, true);
-    }
-
-    this.camera.updateMatrixWorld();
-  }
 }
 
 boot().catch(fail);

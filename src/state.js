@@ -7,7 +7,8 @@ export const DEFAULTS = {
   c: 299792458,          // m/s, slider 1 .. 299792458 (log scale)
   cSliderT: 1.0,         // 0..1 log position, 1 = real c
   // --- observer velocity --------------------------------------------------
-  beta: 0.0,             // v/c, slider 0 .. 0.999
+  walkSpeed: 1.4,        // metres per second you actually walk; beta = walkSpeed / c
+  beta: 0.0,             // v/c, derived each frame from walkSpeed
   autopilot: false,      // slowly ramps beta up and back down
 
   // --- rendering toggles --------------------------------------------------
