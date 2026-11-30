@@ -117,7 +117,7 @@ function buildGround(meta, project) {
  * Identical geometry to pushBuilding but skips the lat/lon projection, so the
  * generated street walls can be authored directly in world space.
  */
-function pushLocalBuilding(pts, h, id, classBuffers, roof) {
+function pushLocalBuilding(pts, h, id, classBuffers, roof, band) {
   if (pts.length < 3) return;
   let area = 0;
   for (let i = 0; i < pts.length; i++) {
@@ -150,6 +150,39 @@ function pushLocalBuilding(pts, h, id, classBuffers, roof) {
     for (let v = 0; v < 6; v++) out.nrm.push(ux, 0, uz);
   }
 
+  // ---- protruding floor bands ----
+  //
+  // A flat wall with a window texture still reads as cardboard. Real facades have a
+  // shallow spandrel at every floor that sticks out ~10 cm and catches a hard shadow
+  // line. These bands are the single cheapest thing that turns a box into a building:
+  // they break the silhouette and give the eye a vertical scale to read.
+  {
+    const FLOOR_H = 3.5;
+    const OUT = 0.12;   // how far the band stands proud of the wall
+    const THICK = 0.28; // band height
+    const bands = Math.max(1, Math.floor(h / FLOOR_H));
+    for (let f = 1; f <= bands; f++) {
+      const y = f * FLOOR_H;
+      if (y > h - 0.4) break;
+      for (let i = 0; i < n; i++) {
+        const p = pts[i], q = pts[(i + 1) % n];
+        const dx = q.x - p.x, dz = q.y - p.y;
+        const len = Math.hypot(dx, dz);
+        if (len < 0.5) continue;
+        const ux = dz / len, uz = -dx / len;
+        const ax = p.x + ux * OUT, az = p.y + uz * OUT;
+        const bx = q.x + ux * OUT, bz = q.y + uz * OUT;
+        // outer face of the band
+        band.pos.push(ax, y, az, bx, y, bz, bx, y + THICK, bz);
+        band.pos.push(ax, y, az, bx, y + THICK, bz, ax, y + THICK, az);
+        for (let v = 0; v < 6; v++) band.nrm.push(ux, 0, uz);
+        // top face (catches light, makes the shadow read)
+        band.pos.push(p.x, y + THICK, p.y, q.x, y + THICK, q.y, bx, y + THICK, bz);
+        band.pos.push(p.x, y + THICK, p.y, bx, y + THICK, bz, ax, y + THICK, az);
+        for (let v = 0; v < 6; v++) band.nrm.push(0, 1, 0);
+      }
+    }
+  }
   // roof into its own buffer (see pushBuilding)
   const tris = THREE.ShapeUtils.triangulateShape(ring.map((p) => new THREE.Vector2(p[0], p[1])), []);
   for (const tri of tris) {
@@ -161,7 +194,7 @@ function pushLocalBuilding(pts, h, id, classBuffers, roof) {
   }
 }
 
-function pushBuilding(b, project, classBuffers, roof) {
+function pushBuilding(b, project, classBuffers, roof, band) {
   const ring = b.p;
   if (ring.length < 3) return;
 
@@ -618,6 +651,7 @@ export async function buildCity(onProgress = () => {}) {
 
   // Roofs are their own mesh so they can have a flat material.
   const roof = { pos: [], nrm: [] };
+  const band = { pos: [], nrm: [] };
 
   const classBuffers = [
     { pos: [], nrm: [], uv: [] },
@@ -661,7 +695,7 @@ export async function buildCity(onProgress = () => {}) {
     }
     if (near) { dropped++; continue; }
     kept++;
-    pushBuilding(b, project, classBuffers, roof);
+    pushBuilding(b, project, classBuffers, roof, band);
   }
   console.info('[street] kept ' + kept + ', cleared ' + dropped + ' buildings from the corridor');
 
@@ -685,7 +719,7 @@ export async function buildCity(onProgress = () => {}) {
     return out;
   })();
   const canyon = buildCanyon(extended, routeInfo);
-  for (const b of canyon) pushLocalBuilding(b.p, b.h, b.id, classBuffers, roof);
+  for (const b of canyon) pushLocalBuilding(b.p, b.h, b.id, classBuffers, roof, band);
 
   // The generated canyon walls must go into the occupancy grid too.
   //
@@ -729,6 +763,10 @@ export async function buildCity(onProgress = () => {}) {
   roofGeo.setAttribute("position", new THREE.Float32BufferAttribute(roof.pos, 3));
   roofGeo.setAttribute("normal", new THREE.Float32BufferAttribute(roof.nrm, 3));
   roofGeo.computeBoundingSphere();
+  const bandGeo = new THREE.BufferGeometry();
+  bandGeo.setAttribute("position", new THREE.Float32BufferAttribute(band.pos, 3));
+  bandGeo.setAttribute("normal", new THREE.Float32BufferAttribute(band.nrm, 3));
+  bandGeo.computeBoundingSphere();
   const groundGeo = buildGround(meta, project);
   const traffic = buildTrafficPaths(roadsData.roads, project);
   const route = routeInfo.loop;
@@ -743,6 +781,7 @@ export async function buildCity(onProgress = () => {}) {
     groundGeo,
     buildingGeometries: geometries,
     roofGeometry: roofGeo,
+    bandGeometry: bandGeo,
     traffic,
     route,
     avenue,

@@ -140,6 +140,13 @@ async function boot() {
   roofMesh.name = 'roofs';
   buildingGroup.add(roofMesh);
 
+  // Protruding floor bands: the shallow ledges that break a flat wall into storeys.
+  // They are separate geometry so they can catch their own light and cast a hard line.
+  const bandMat = new THREE.MeshLambertMaterial({ color: 0xcfd4d9 });
+  const bandMesh = new THREE.Mesh(city.bandGeometry, bandMat);
+  bandMesh.name = 'bands';
+  buildingGroup.add(bandMesh);
+
   // ---------- lighting ----------
   // Bright overcast daylight. The previous setup left every facade facing away from the
   // single sun nearly black, which is why the city read as a cluster of dark slabs. A

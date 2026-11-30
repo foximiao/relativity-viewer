@@ -32,6 +32,17 @@ function el(tag, cls, text) {
   return n;
 }
 
+// Log mapping between the slider position (0..1) and a walking speed in m/s.
+const SPEED_MIN = 0.5;
+const SPEED_MAX = 1000;
+function speedToT(v) {
+  const c = Math.max(SPEED_MIN, Math.min(SPEED_MAX, v));
+  return Math.log(c / SPEED_MIN) / Math.log(SPEED_MAX / SPEED_MIN);
+}
+function tToSpeed(t) {
+  return SPEED_MIN * Math.pow(SPEED_MAX / SPEED_MIN, Math.max(0, Math.min(1, t)));
+}
+
 function fmt(n, digits = 0) {
   if (!isFinite(n)) return '—';
   return n.toLocaleString('en-US', { maximumFractionDigits: digits, minimumFractionDigits: digits });
@@ -109,24 +120,27 @@ export function mountUI(container, state, opts = {}) {
   // Walking speed, in real metres per second. beta is NOT set directly any more: it is
   // speed / c, computed each frame from how fast you are actually walking. That is what
   // makes the slider meaningful — you walk, and the world bends by how fast you really go.
+  // Logarithmic 0.5 .. 1000 m/s. A linear slider capped at 60 made it impossible to
+  // reach a useful fraction of c, which is why the speed control felt broken: you pushed
+  // it to the end and beta was still tiny.
   const vSlider = el('input', 'slider');
   vSlider.type = 'range';
-  vSlider.min = '1.4';
-  vSlider.max = '60';
-  vSlider.step = '0.1';
-  vSlider.value = String(state.walkSpeed);
+  vSlider.min = '0';
+  vSlider.max = '1';
+  vSlider.step = '0.001';
+  vSlider.value = String(speedToT(state.walkSpeed));
   vSlider.addEventListener('input', () => {
-    state.set({ walkSpeed: parseFloat(vSlider.value) });
+    state.set({ walkSpeed: tToSpeed(parseFloat(vSlider.value)) });
   });
 
   const vChips = el('div', 'chip-row');
-  const SPEEDS = [['步行', 1.4], ['骑行', 6], ['开车', 25], ['飞快', 60]];
+  const SPEEDS = [['步行', 1.4], ['骑行', 6], ['开车', 25], ['高铁', 90], ['飞机', 250], ['极速', 900]];
   for (let i = 0; i < SPEEDS.length; i++) {
     const label = SPEEDS[i][0], val = SPEEDS[i][1];
     const b = el('button', 'chip', label);
     b.addEventListener('click', () => {
       state.set({ walkSpeed: val });
-      vSlider.value = String(val);
+      vSlider.value = String(speedToT(val));
     });
     vChips.appendChild(b);
   }
@@ -216,7 +230,7 @@ export function mountUI(container, state, opts = {}) {
   // ---------------- state -> DOM ----------------
   function syncFromState() {
     cSlider.value = String(sliderTFromC(state.c));
-    vSlider.value = String(state.walkSpeed);
+    vSlider.value = String(speedToT(state.walkSpeed));
     for (const { box, key } of fxBoxes) box.checked = !!state[key];
     fEarth.classList.toggle('on', state.frame === 'earth');
     fShip.classList.toggle('on', state.frame === 'ship');

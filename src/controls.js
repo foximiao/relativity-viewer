@@ -8,8 +8,9 @@
 import * as THREE from 'three';
 
 const MOVE_ACCEL = 48;
-const MOVE_MAX = 9;
-const RUN_MAX = 26;
+const MOVE_MAX = 9;        // fallback when state.walkSpeed is missing
+const RUN_FACTOR = 2.6;    // Shift multiplier
+const ACCEL_FACTOR = 5.5;  // acceleration as a multiple of the target speed
 const DAMPING = 9;
 const LOOK_SENS = 0.0022;
 const PITCH_LIMIT = Math.PI / 2 - 0.08;
@@ -215,8 +216,16 @@ export class Walker {
     if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) strafe += 1;
     if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) strafe -= 1;
 
+    // Walk speed comes from the UI slider (state.walkSpeed). It used to be hardcoded
+    // here as MOVE_MAX = 9, which is why dragging the speed slider did nothing at all:
+    // the value was written to state and then never read by the mover.
+    var base = (state && typeof state.walkSpeed === 'number') ? state.walkSpeed : MOVE_MAX;
+    base = Math.max(0.2, Math.min(400, base));
+
+    // Shift is a multiplier rather than a fixed ceiling, so sprinting stays meaningful
+    // at every speed setting instead of snapping back down to 26 m/s.
     var running = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-    var maxSpeed = running ? RUN_MAX : MOVE_MAX;
+    var maxSpeed = running ? base * RUN_FACTOR : base;
 
     var sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     var dirX = -sin * fwd + cos * strafe;
@@ -224,13 +233,27 @@ export class Walker {
     var len = Math.hypot(dirX, dirZ);
 
     if (len > 1e-4) {
-      this.velocity.x += (dirX / len) * MOVE_ACCEL * dt;
-      this.velocity.z += (dirZ / len) * MOVE_ACCEL * dt;
-    }
+      // Accelerate proportionally to the target speed, so reaching 900 m/s does not take
+      // ninety times longer than reaching 9 m/s.
+      var accel = Math.max(24, maxSpeed * ACCEL_FACTOR);
+      this.velocity.x += (dirX / len) * accel * dt;
+      this.velocity.z += (dirZ / len) * accel * dt;
 
-    var damp = Math.exp(-DAMPING * dt);
-    this.velocity.x *= damp;
-    this.velocity.z *= damp;
+      // While a key is held we steer straight to the target speed rather than letting
+      // damping fight the acceleration. Previously exp(-9*dt) bled velocity faster than
+      // it could be added, so the character only ever reached about half the speed the
+      // slider asked for.
+      var sp0 = Math.hypot(this.velocity.x, this.velocity.z);
+      if (sp0 > maxSpeed) {
+        this.velocity.x = (this.velocity.x / sp0) * maxSpeed;
+        this.velocity.z = (this.velocity.z / sp0) * maxSpeed;
+      }
+    } else {
+      // No input: glide to a stop.
+      var damp = Math.exp(-DAMPING * dt);
+      this.velocity.x *= damp;
+      this.velocity.z *= damp;
+    }
 
     var speed = Math.hypot(this.velocity.x, this.velocity.z);
     if (speed > maxSpeed) {
