@@ -663,101 +663,18 @@ export async function buildCity(onProgress = () => {}) {
   const routeInfo = buildRoute(buildingsData.buildings, project);
   const streetPath = findStreet(roadsData.roads, routeInfo, project);
 
-  // --- carve the street corridor -------------------------------------------
-  // Any real building whose footprint reaches into the corridor would put a wall
-  // across the street, which is what made every previous attempt look like a dead end.
-  // So: measure each footprint's distance to the street centreline and drop the ones
-  // that intrude. Then the generated facades are the ONLY walls, at a known offset.
-  // Must be wider than buildCanyon's halfWidth (30 m) so no real footprint pokes
-  // through the generated street.
-  const CORRIDOR = 34;   // half-width kept clear
-  const distToStreet = (x, z) => {
-    let best = Infinity;
-    for (let i = 1; i < streetPath.length; i++) {
-      const a = streetPath[i - 1], b = streetPath[i];
-      const vx = b[0] - a[0], vz = b[1] - a[1];
-      const wx = x - a[0], wz = z - a[1];
-      const vv = vx * vx + vz * vz;
-      const t = vv > 0 ? Math.max(0, Math.min(1, (wx * vx + wz * vz) / vv)) : 0;
-      const dx = wx - vx * t, dz = wz - vz * t;
-      best = Math.min(best, dx * dx + dz * dz);
-    }
-    return Math.sqrt(best);
-  };
-
-  let kept = 0, dropped = 0;
-  for (const b of buildingsData.buildings) {
-    const P = makeProjector(meta.center.lat, meta.center.lon);
-    let near = false;
-    for (const [lat, lon] of b.p) {
-      const { x, z } = P(lon, lat);
-      if (distToStreet(x, z) < CORRIDOR) { near = true; break; }
-    }
-    if (near) { dropped++; continue; }
-    kept++;
-    pushBuilding(b, project, classBuffers, roof, band);
-  }
-  console.info('[street] kept ' + kept + ', cleared ' + dropped + ' buildings from the corridor');
-
-  // A continuous street canyon along the chosen avenue, generated in world space from
-  // the real road geometry. Real OSM footprints around Shibuya sit at irregular
-  // setbacks and leave gaps, so the continuous facades the physics needs are only
-  // accidentally present; this guarantees them without inventing a fake city.
-  // Extend the corridor beyond both ends of the chord. Without this the street simply
-  // stops in mid-air and, once aberration compresses the view, that void becomes a
-  // black disc dead ahead.
-  const extended = (() => {
-    const a = streetPath[0], b = streetPath[streetPath.length - 1];
-    let dx = b[0] - a[0], dz = b[1] - a[1];
-    const L = Math.hypot(dx, dz) || 1;
-    dx /= L; dz /= L;
-    const EXT = 260;
-    const out = [];
-    for (let t = -EXT; t < 0; t += 6) out.push([a[0] + dx * t, a[1] + dz * t]);
-    out.push(...streetPath);
-    for (let t = 0; t <= EXT; t += 6) out.push([b[0] + dx * t, b[1] + dz * t]);
-    return out;
-  })();
-  const canyon = buildCanyon(extended, routeInfo);
-  for (const b of canyon) pushLocalBuilding(b.p, b.h, b.id, classBuffers, roof, band);
-
-  // The generated canyon walls must go into the occupancy grid too.
+  // Every real building is kept. There is no synthetic street wall any more.
   //
-  // The grid was built from the OSM footprints only, so it did not know about the walls
-  // this file generates. Collision, spawn selection and every "is the view clear?" test
-  // therefore reported an open corridor while the camera was standing in front of a wall
-  // -- which is exactly why the site opened staring at a facade.
-  {
-    const { grid, N, CELL } = routeInfo;
-    const mark = (x, z) => {
-      const i = Math.floor(x / CELL + N / 2);
-      const j = Math.floor(z / CELL + N / 2);
-      if (i >= 0 && i < N && j >= 0 && j < N) grid[j * N + i] = 1;
-    };
-    for (const wall of canyon) {
-      const ring = wall.p;
-      if (!ring || ring.length < 3) continue;
-      let minx = Infinity, maxx = -Infinity, minz = Infinity, maxz = -Infinity;
-      for (const q of ring) {
-        if (q[0] < minx) minx = q[0];
-        if (q[0] > maxx) maxx = q[0];
-        if (q[1] < minz) minz = q[1];
-        if (q[1] > maxz) maxz = q[1];
-      }
-      for (let x = minx; x <= maxx; x += CELL * 0.5) {
-        for (let z = minz; z <= maxz; z += CELL * 0.5) {
-          let inside = false;
-          for (let i2 = 0, j2 = ring.length - 1; i2 < ring.length; j2 = i2++) {
-            const xi = ring[i2][0], zi = ring[i2][1];
-            const xj = ring[j2][0], zj = ring[j2][1];
-            if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / (zj - zi) + xi)) inside = !inside;
-          }
-          if (inside) mark(x, z);
-        }
-      }
-    }
+  // The previous version carved a 68 m corridor through the real city and rebuilt it
+  // with generated slabs. That was the source of both the "cardboard" look and the
+  // way aberration turned the scene into featureless white surfaces: a regular wall of
+  // identical boxes carries almost no visual information, so smearing it looks broken.
+  // The OSM footprints are irregular, which is exactly what makes a warped view still
+  // read as a city.
+  for (const bld of buildingsData.buildings) {
+    pushBuilding(bld, project, classBuffers, roof, band);
   }
-
+  console.info("[city] " + buildingsData.buildings.length + " real buildings");
   const geometries = classBuffers.map(c => mergeGeometry(c.pos, c.nrm, c.uv));
   const roofGeo = new THREE.BufferGeometry();
   roofGeo.setAttribute("position", new THREE.Float32BufferAttribute(roof.pos, 3));

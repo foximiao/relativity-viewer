@@ -193,6 +193,13 @@ export class Walker {
   blocked(x, z) {
     const occ = this.city.occupancy;
     if (!occ) return false;
+
+    // Hard boundary at the edge of the modelled block. Without it you can walk straight
+    // out of the city and stare into empty space, which is what made the world look like
+    // it fell apart at high speed.
+    const LIMIT = (occ.N / 2 - 3) * occ.CELL;
+    if (Math.abs(x) > LIMIT || Math.abs(z) > LIMIT) return true;
+
     const grid = occ.grid, N = occ.N, CELL = occ.CELL;
     const r = PLAYER_RADIUS;
     for (var a = 0; a < 8; a++) {
@@ -262,17 +269,36 @@ export class Walker {
       speed = maxSpeed;
     }
 
+    // Swept collision.
+    //
+    // The old code tested only the destination point. At 250 m/s a frame advances about
+    // 12 m, so the test sampled a point beyond the wall and the player walked straight
+    // through buildings. Subdivide each step into pieces no longer than half the player
+    // radius and stop at the last free sub-step.
     var stepX = this.velocity.x * dt;
     var stepZ = this.velocity.z * dt;
-    if (!this.blocked(this.position.x + stepX, this.position.z)) {
-      this.position.x += stepX;
-    } else {
-      this.velocity.x = 0;
-    }
-    if (!this.blocked(this.position.x, this.position.z + stepZ)) {
-      this.position.z += stepZ;
-    } else {
-      this.velocity.z = 0;
+    var dist = Math.hypot(stepX, stepZ);
+    var maxSub = PLAYER_RADIUS * 0.5;
+    var subs = Math.max(1, Math.min(400, Math.ceil(dist / maxSub)));
+
+    for (var sIdx = 0; sIdx < subs; sIdx++) {
+      var sx = stepX / subs;
+      var sz = stepZ / subs;
+      var movedX = false, movedZ = false;
+      if (sx !== 0 && !this.blocked(this.position.x + sx, this.position.z)) {
+        this.position.x += sx;
+        movedX = true;
+      }
+      if (sz !== 0 && !this.blocked(this.position.x, this.position.z + sz)) {
+        this.position.z += sz;
+        movedZ = true;
+      }
+      // stop the whole motion at the first blocked sub-step
+      if ((!movedX && sx !== 0) || (!movedZ && sz !== 0)) {
+        this.velocity.x = 0;
+        this.velocity.z = 0;
+        break;
+      }
     }
 
     this.camera.position.set(this.position.x, this.eyeHeight, this.position.z);

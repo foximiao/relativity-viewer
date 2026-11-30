@@ -1,4 +1,4 @@
-// main.js 鈥?bootstrap, render loop, city animation, relativistic driving.
+// main.js - bootstrap, render loop, city animation, relativistic driving.
 //
 // Frame order:
 //   1. advance the city (traffic at RETARDED positions, clocks at the dilated rate)
@@ -17,6 +17,7 @@ import { Panorama } from './panorama.js';
 import { gamma as gammaOf, properTime, dopplerFactor } from './physics.js';
 import { buildFacadeTextures } from './facades.js';
 import { Walker } from './controls.js';
+import { loadProps } from './props.js';
 import { mountUI } from './ui.js';
 
 const state = createState();
@@ -33,7 +34,7 @@ function fail(err) {
   if (loader) {
     loader.classList.remove('hidden');
     const el = loader.querySelector('.loading-text');
-    if (el) el.textContent = '鍔犺浇澶辫触 / Load failed: ' + (err && err.message ? err.message : err);
+    if (el) el.textContent = '\u52a0\u8f7d\u5931\u8d25 / Load failed: ' + (err && err.message ? err.message : err);
   }
 }
 
@@ -177,12 +178,30 @@ async function boot() {
   // Free-roam first-person controls. The city is yours to walk, not a rail.
   const walker = new Walker(camera, city, renderer.domElement);
 
+  // ---------- scanned street furniture ----------
+  // Real photogrammetry props (CC0). This is the detail that survives relativistic
+  // magnification; a procedural box smears into nothing at high beta.
+  let props = null;
+  try {
+    const fwdX = -Math.sin(walker.yaw);
+    const fwdZ = -Math.cos(walker.yaw);
+    props = await loadProps(scene, city.avenue, { origin: [walker.position.x, walker.position.z], forward: [fwdX, fwdZ] }, (i, n) => {
+      progress('\u6b63\u5728\u52a0\u8f7d\u8857\u9053\u7269\u4ef6\u2026 Loading street props\u2026 ' + i + '/' + n);
+    });
+    console.info('[props] placed ' + props.count + ' objects');
+  } catch (err) {
+    console.warn('[props] failed, continuing without them', err);
+  }
+
   const pass = new RelativisticPass(renderer);
 
   // The relativistic pass needs the light field in every direction, not just what the
   // display camera can see. At beta = 0.9 the edge of the screen shows the world
   // around behind your shoulder, so a cube map is mandatory (see relativistic.js).
-  const panorama = new Panorama(renderer);
+  // 1024 px faces are 4x cheaper than 2048 and still give 11.4 px/deg, which covers
+  // beta up to about 0.55 without visible softness; the 2048 tier is reserved for the
+  // high-beta path where the warp really does magnify.
+  const panorama = new Panorama(renderer, 4096, 2048, 1024);
 
   const ui = mountUI(document.getElementById('ui'), state, {
     stats: { buildings: city.stats.buildings, roads: city.stats.roads },
@@ -196,6 +215,7 @@ async function boot() {
 
   // small debug handle: lets the headless smoke test drive the page
   window.__relativity = { state, city, camera, walker, renderer, scene, panorama, pass };
+  window.__T = THREE;
 
   // exposed for the headless smoke test and for anyone poking in devtools
   // ---------- loop ----------
@@ -323,8 +343,22 @@ async function boot() {
       renderer.setRenderTarget(null);
       renderer.render(scene, camera);
     } else {
-      const cube = panorama.render(scene, camera.position);
-      pass.render(renderer, cube, camera, {
+      // How much of the WORLD does the lens consume? theta' -> theta through the
+      // inverse boost. That cone is what the high-resolution forward layer must cover,
+      // because that is the slice of the panorama the warp is magnifying.
+      const halfLens = (camera.fov * 0.5) * Math.PI / 180;
+      const cosT = Math.cos(halfLens);
+      const bClamped = Math.min(Math.max(beta, 0), 0.9995);
+      const cosScene = (cosT - bClamped) / (1 - bClamped * cosT);
+      const coneDeg = 2 * Math.acos(Math.min(1, Math.max(-1, cosScene))) * 180 / Math.PI;
+
+      const layers = panorama.render(
+        scene,
+        camera.position,
+        [motionDir.x, motionDir.z],
+        coneDeg
+      );
+      pass.render(renderer, layers, camera, {
         beta,
         velocityDir: motionDir,
         doppler: state.showDoppler,

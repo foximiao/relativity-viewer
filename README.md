@@ -39,12 +39,33 @@
 |---|---|
 | 移动 | `WASD` 或方向键 |
 | 看四周 | 按住鼠标拖拽，或点一下画面锁定鼠标（Esc 释放） |
-| 加速 | 按住 `Shift`（26 m/s） |
-| 调光速 | 右侧「光速 c」滑块，或 真实 c / 300 / 30 / 3 m/s 预设 |
-| 调步速 | 右侧「你的步行速度」滑块，或 步行 / 骑行 / 开车 / 飞快 |
+| 加速 | 按住 `Shift`（当前步速的 2.6 倍） |
+| 调光速 | 左上「光速 c」滑块，或 真实 c / 300 / 30 / 3 m/s 预设 |
+| 调步速 | 左上「你的步行速度」对数滑块 0.5–1000 m/s，或 步行 / 骑行 / 开车 / 高铁 / 飞机 / 极速 |
+| 收起面板 | 标题栏右上角的 `−`（折叠后仍可点 `+` 展开） |
 
+**想看到相对论效果**：光速调到 300 m/s，步速点「飞机」（250 m/s），然后按住 `W`。
+面板会显示 β ≈ 0.83。想看更极端就光速调到 30 m/s。
 移动端可用手指拖拽转视角。
 
+## Real geometry, and why it matters
+
+The street is furnished with real photogrammetry scans from Poly Haven (CC0):
+roller shutters, fire escapes, aircon units, street lamps, hydrants, barriers, manhole
+covers, security cameras. See `assets/alley/README.md`.
+
+This is not decoration. At beta 0.85 a 46-degree lens consumes about 142 degrees of
+world, so the frame magnifies the scene roughly 2.7x. A procedurally generated box has
+almost no high-frequency detail, so under magnification it becomes a featureless
+smear. Real scanned geometry (the hydrant alone is 86k triangles) is what keeps the
+warped view readable.
+
+Face resolution is the other half of the story. The panorama was composited from
+512-px faces, which is 5.7 px/deg; the warp at beta 0.7 needs about 13.8 px/deg, so
+everything above the face resolution was interpolation. The faces are now 1024 px
+(11.4 px/deg), which is where the sharpness comes from.
+
+Props are merged into one mesh per material at load time: 1383 draw calls became 58.
 ## How The Image Is Built
 
 渲染分三层，物理正确性从下往上依赖：

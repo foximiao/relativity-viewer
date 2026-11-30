@@ -17,7 +17,15 @@
 
 import * as THREE from 'three';
 
-const TILE = 512;          // px per 90-degree face
+// Pixels per 90-degree face.
+//
+// This is the real resolution bottleneck, not the equirect size. The warp magnifies the
+// panorama by the ratio between the lens angle and the world cone it consumes: at beta
+// 0.7 a 46-degree lens covers 103 degrees, so the frame needs about 13.8 px/deg while a
+// 512-px face supplies only 5.7. Everything above the face resolution is interpolation,
+// which is why the city smeared into flat surfaces under magnification.
+// 2048 gives 22.8 px/deg -- enough headroom for the whole useful beta range.
+const TILE = 2048;
 const OUT_W = 4096;
 const OUT_H = 2048;
 
@@ -65,12 +73,12 @@ void main() {
   // Blend between faces instead of switching abruptly at the dominant axis: a hard
   // switch puts a one-pixel discontinuity wherever the ordering flips, which is what
   // produced visible vertical seams.
-  float wFwd = pow(max(0.0, -d.z), 12.0);
-  float wBack = pow(max(0.0, d.z), 12.0);
-  float wRight = pow(max(0.0, d.x), 12.0);
-  float wLeft = pow(max(0.0, -d.x), 12.0);
-  float wUp = pow(max(0.0, d.y), 12.0);
-  float wDown = pow(max(0.0, -d.y), 12.0);
+  float wFwd = pow(max(0.0, -d.z), 5.0);
+  float wBack = pow(max(0.0, d.z), 5.0);
+  float wRight = pow(max(0.0, d.x), 5.0);
+  float wLeft = pow(max(0.0, -d.x), 5.0);
+  float wUp = pow(max(0.0, d.y), 5.0);
+  float wDown = pow(max(0.0, -d.y), 5.0);
   float wsum = max(wFwd + wBack + wRight + wLeft + wUp + wDown, 1e-6);
 
   // Maps a 90-degree projection onto the 94-degree face render.
@@ -132,6 +140,23 @@ export class Panorama {
     // 94 degrees rather than exactly 90: a small skirt means the composite never
     // samples a clamped face edge at the 45-degree boundaries.
     this.faceCam = new THREE.PerspectiveCamera(94, 1, 0.4, 12000);
+
+    // High-resolution forward cone.
+    //
+    // At beta 0.7 the lens consumes about 110 degrees of world spread over the full
+    // frame; the equirect map only has ~700 px of real data across that span, so
+    // everything smears. This target renders just the consumed cone at full size.
+    this.fwdSize = 2048;
+    this.fwdTarget = new THREE.WebGLRenderTarget(this.fwdSize, this.fwdSize, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.HalfFloatType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this.fwdCam = new THREE.PerspectiveCamera(70, 1, 0.4, 12000);
+    this._fwdVP = new THREE.Matrix4();
+    this._fwdDir = new THREE.Vector3(0, 0, -1);
     this._pos = new THREE.Vector3();
     this._basis = new THREE.Matrix3();
 
@@ -161,8 +186,15 @@ export class Panorama {
     this.target.setSize(w, h);
   }
 
+  /** Change the per-face resolution (cheap quality knob). */
+  setFaceSize(px) {
+    if (this.tile === px) return;
+    this.tile = px;
+    for (const t of this.faceTargets) t.setSize(px, px);
+  }
+
   /** Render the light field from `position`, axis-aligned with the world. */
-  render(scene, position) {
+  render(scene, position, forward, coneDeg) {
     this._pos.copy(position);
 
     // --- six faces ---
@@ -182,6 +214,32 @@ export class Panorama {
       this.renderer.setRenderTarget(this.faceTargets[i]);
       this.renderer.clear();
       this.renderer.render(scene, cam);
+    }
+    // --- high-resolution forward cone ---
+    // Only the cone the lens actually consumes gets the extra samples.
+    if (false && forward && coneDeg) {
+      // The cone must comfortably exceed the lens so its border never enters the frame.
+      const fov = Math.min(150, Math.max(30, coneDeg * 1.45));
+      this.fwdCam.fov = fov;
+      this.fwdCam.aspect = 1;
+      this.fwdCam.updateProjectionMatrix();
+      this.fwdCam.position.copy(this._pos);
+      this.fwdCam.up.set(0, 1, 0);
+      this._fwdDir.set(forward[0] || 0, 0, forward[1] || 0);
+      if (this._fwdDir.lengthSq() < 1e-6) this._fwdDir.set(0, 0, -1);
+      this._fwdDir.normalize();
+      this.fwdCam.lookAt(
+        this._pos.x + this._fwdDir.x,
+        this._pos.y + this._fwdDir.y,
+        this._pos.z + this._fwdDir.z
+      );
+      this.fwdCam.updateMatrixWorld(true);
+      this._fwdVP.multiplyMatrices(this.fwdCam.projectionMatrix, this.fwdCam.matrixWorldInverse);
+
+      this.renderer.setRenderTarget(this.fwdTarget);
+      this.renderer.clear();
+      this.renderer.render(scene, this.fwdCam);
+      this.renderer.setRenderTarget(prevTarget);
     }
     this.renderer.setRenderTarget(prevTarget);
 

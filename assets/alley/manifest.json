@@ -1,0 +1,102 @@
+[
+  {
+    "id": "barrel_stove",
+    "file": "barrel_stove.gltf",
+    "bytes": 2747
+  },
+  {
+    "id": "concrete_road_barrier",
+    "file": "concrete_road_barrier.gltf",
+    "bytes": 2868
+  },
+  {
+    "id": "covered_car",
+    "file": "covered_car.gltf",
+    "bytes": 9687
+  },
+  {
+    "id": "exterior_aircon_unit",
+    "file": "exterior_aircon_unit.gltf",
+    "bytes": 9634
+  },
+  {
+    "id": "fire_hydrant",
+    "file": "fire_hydrant.gltf",
+    "bytes": 20926
+  },
+  {
+    "id": "metal_trash_can",
+    "file": "metal_trash_can.gltf",
+    "bytes": 15481
+  },
+  {
+    "id": "modular_chainlink_fence",
+    "file": "modular_chainlink_fence.gltf",
+    "bytes": 41838
+  },
+  {
+    "id": "modular_fire_escape",
+    "file": "modular_fire_escape.gltf",
+    "bytes": 13672
+  },
+  {
+    "id": "modular_metal_gutter",
+    "file": "modular_metal_gutter.gltf",
+    "bytes": 20545
+  },
+  {
+    "id": "modular_street_seating",
+    "file": "modular_street_seating.gltf",
+    "bytes": 29629
+  },
+  {
+    "id": "old_tyre",
+    "file": "old_tyre.gltf",
+    "bytes": 2734
+  },
+  {
+    "id": "rollershutter_door",
+    "file": "rollershutter_door.gltf",
+    "bytes": 5378
+  },
+  {
+    "id": "rollershutter_window_01",
+    "file": "rollershutter_window_01.gltf",
+    "bytes": 4991
+  },
+  {
+    "id": "rollershutter_window_02",
+    "file": "rollershutter_window_02.gltf",
+    "bytes": 4994
+  },
+  {
+    "id": "security_camera_01",
+    "file": "security_camera_01.gltf",
+    "bytes": 4743
+  },
+  {
+    "id": "street_lamp_01",
+    "file": "street_lamp_01.gltf",
+    "bytes": 6419
+  },
+  {
+    "id": "street_lamp_02",
+    "file": "street_lamp_02.gltf",
+    "bytes": 6429
+  },
+  {
+    "id": "utility_box_01",
+    "file": "utility_box_01.gltf",
+    "bytes": 2766
+  },
+  {
+    "id": "utility_box_02",
+    "file": "utility_box_02.gltf",
+    "bytes": 2764
+  },
+  {
+    "id": "water_manhole_cover",
+    "file": "water_manhole_cover.gltf",
+    "bytes": 4253
+  }
+]
