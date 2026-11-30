@@ -30,10 +30,8 @@ const KIT = [
   { id: 'street_lamp_01', n: 12, scale: 1.0 },
   { id: 'street_lamp_02', n: 8, scale: 1.0 },
   { id: 'metal_trash_can', n: 14, scale: 1.0 },
-  { id: 'fire_hydrant', n: 3, scale: 1.0 },
   { id: 'utility_box_01', n: 10, scale: 1.0 },
   { id: 'utility_box_02', n: 8, scale: 1.0 },
-  { id: 'modular_chainlink_fence', n: 6, scale: 1.0 },
   { id: 'concrete_road_barrier', n: 10, scale: 1.0 },
   { id: 'water_manhole_cover', n: 12, scale: 1.0 },
   { id: 'security_camera_01', n: 8, scale: 1.0 },
@@ -46,17 +44,21 @@ const KIT = [
 
 let cached = null;
 
-async function loadOne(loader, id) {
+// One packed glTF instead of twenty separate ones.
+//
+// Twenty glTF files plus 81 texture files meant 133 HTTP requests. On a high-latency
+// link that is minutes of waiting for a scene that is ready in four seconds locally.
+// Everything is now embedded in a single file: one request.
+async function loadPack(loader) {
   return new Promise((resolve) => {
     loader.load(
-      ROOT + id + '.gltf',
-      (g) => resolve({ id, scene: g.scene }),
+      'assets/props.gltf',
+      (g) => resolve(g.scene || g.scenes[0]),
       undefined,
-      () => resolve(null)   // a missing prop must not kill the scene
+      (e) => { console.warn("[props] pack failed", e); resolve(null); }
     );
   });
 }
-
 /**
  * Load the kit and scatter it along the alley.
  * Returns { group, dispose }.
@@ -75,24 +77,15 @@ export async function loadProps(root, walkPath, opts = {}, onProgress = () => {}
   group.name = 'props';
   root.add(group);
 
-  // Load in parallel.
-  //
-  // Sequentially awaiting 20 glTF files meant the loading screen sat there for minutes on
-  // a high-latency link, because each fetch only starts after the previous one finishes.
-  // The batch size is bounded so we do not open 20 sockets at once either.
+  const packed = await loadPack(loader);
+  if (onProgress) onProgress(1, 1);
   const loaded = {};
-  let done = 0;
-  const BATCH = 6;
-  for (let i = 0; i < KIT.length; i += BATCH) {
-    const slice = KIT.slice(i, i + BATCH);
-    const results = await Promise.all(slice.map((item) => loadOne(loader, item.id)));
-    for (const res of results) {
-      if (res) loaded[res.id] = res.scene;
-      done++;
-      if (onProgress) onProgress(done, KIT.length);
+  if (packed) {
+    for (const child of packed.children.slice()) {
+      if (child.name) loaded[child.name] = child;
     }
   }
-
+  console.info("[props] pack contains " + Object.keys(loaded).length + " kinds");
   // Deterministic scatter so the alley looks the same on every load.
   let seed = 1337;
   const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);

@@ -50,9 +50,9 @@
 
 ## Real geometry, and why it matters
 
-The street is furnished with real photogrammetry scans from Poly Haven (CC0):
+The street is furnished with real photogrammetry scans from Poly Haven (CC0), packed into a single 10 MB glTF loaded in one request:
 roller shutters, fire escapes, aircon units, street lamps, hydrants, barriers, manhole
-covers, security cameras. See `assets/alley/README.md`.
+covers, security cameras. See `assets/README.md`.
 
 This is not decoration. At beta 0.85 a 46-degree lens consumes about 142 degrees of
 world, so the frame magnifies the scene roughly 2.7x. A procedurally generated box has
