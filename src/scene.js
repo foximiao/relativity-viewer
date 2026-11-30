@@ -39,49 +39,18 @@ async function buildGroundTexture(meta) {
   ctx.fillStyle = '#0d1014';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Load with a small concurrency limit. Firing 49 requests at once over a real
-  // network saturates the browser's per-host connection pool and, on GitHub Pages, the
-  // page could sit at "Loading orthophoto" for tens of seconds even though every tile
-  // is a 200. A bounded queue keeps it predictable, and each tile has its own timeout
-  // so one slow response cannot stall the whole scene.
-  const urls = [];
-  for (let x = x0; x <= x1; x++) {
-    for (let y = y0; y <= y1; y++) {
-      urls.push({ x, y, url: 'data/tiles/18_' + x + '_' + y + '.jpg' });
-    }
+  // The 49 tiles are pre-baked into a single atlas image.
+  //
+  // Loading them individually meant 49 separate HTTP requests. On a high-latency link
+  // that is the dominant cost of opening the page -- the bytes are only 0.9 MB, but at
+  // seconds per request the loading screen sat at "Extruding buildings" for minutes.
+  // The atlas is the same size on the wire and costs exactly one request.
+  const atlas = await loadImage('data/atlas.jpg');
+  try {
+    ctx.drawImage(atlas, 0, 0, atlas.width, atlas.height, 0, 0, canvas.width, canvas.height);
+  } catch (e) {
+    console.warn('[orthophoto] atlas draw failed', e);
   }
-
-  const LIMIT = 6;
-  let cursor = 0;
-  const drawTile = (t) => new Promise((resolve) => {
-    const img = new Image();
-    // The timeout MUST be cleared on the success path. Leaving it armed meant every
-    // tile resolved immediately but the promise still waited out its full 15 s window,
-    // so 49 tiles took ~60 s to "finish" even on a fast connection.
-    let timer = null;
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      if (timer !== null) clearTimeout(timer);
-      resolve();
-    };
-    img.onload = () => {
-      try { ctx.drawImage(img, (t.x - x0) * TILE, (t.y - y0) * TILE); } catch (e) { /* ignore */ }
-      finish();
-    };
-    img.onerror = () => { console.warn('[tile] failed', t.url); finish(); };
-    timer = setTimeout(finish, 15000);
-    img.src = t.url;
-  });
-
-  const worker = async () => {
-    while (cursor < urls.length) {
-      const t = urls[cursor++];
-      await drawTile(t);
-    }
-  };
-  await Promise.all(Array.from({ length: LIMIT }, worker));
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
