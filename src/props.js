@@ -75,13 +75,22 @@ export async function loadProps(root, walkPath, opts = {}, onProgress = () => {}
   group.name = 'props';
   root.add(group);
 
+  // Load in parallel.
+  //
+  // Sequentially awaiting 20 glTF files meant the loading screen sat there for minutes on
+  // a high-latency link, because each fetch only starts after the previous one finishes.
+  // The batch size is bounded so we do not open 20 sockets at once either.
   const loaded = {};
   let done = 0;
-  for (const item of KIT) {
-    const res = await loadOne(loader, item.id);
-    if (res) loaded[item.id] = res.scene;
-    done++;
-    if (onProgress) onProgress(done, KIT.length);
+  const BATCH = 6;
+  for (let i = 0; i < KIT.length; i += BATCH) {
+    const slice = KIT.slice(i, i + BATCH);
+    const results = await Promise.all(slice.map((item) => loadOne(loader, item.id)));
+    for (const res of results) {
+      if (res) loaded[res.id] = res.scene;
+      done++;
+      if (onProgress) onProgress(done, KIT.length);
+    }
   }
 
   // Deterministic scatter so the alley looks the same on every load.
