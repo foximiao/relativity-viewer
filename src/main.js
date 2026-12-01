@@ -106,7 +106,7 @@ async function boot() {
       color: 0xffffff,
       emissive: 0xffffff,
       emissiveMap: city.groundTex,
-      emissiveIntensity: 0.55,
+      emissiveIntensity: 0.30,
     })
   );
   ground.name = 'ground';
@@ -153,19 +153,19 @@ async function boot() {
   // single sun nearly black, which is why the city read as a cluster of dark slabs. A
   // strong hemisphere light guarantees every surface gets skylight, and a soft sun plus
   // a cool fill give the geometry readable shading.
-  scene.add(new THREE.HemisphereLight(0xf2f6fa, 0x9d9c96, 3.0));
+  scene.add(new THREE.HemisphereLight(0xf2f6fa, 0x9d9c96, 0.85));
 
-  const sun = new THREE.DirectionalLight(0xfff4e2, 2.2);
+  const sun = new THREE.DirectionalLight(0xfff4e2, 0.75);
   sun.position.set(-320, 620, -220);
   scene.add(sun);
 
   // fill from the opposite side so shaded facades still read as facades
-  const fill = new THREE.DirectionalLight(0xe8eef6, 1.1);
+  const fill = new THREE.DirectionalLight(0xe8eef6, 0.28);
   fill.position.set(320, 280, 260);
   scene.add(fill);
 
   // ambient floor: nothing in the scene should ever be pure black
-  scene.add(new THREE.AmbientLight(0x8899aa, 1.1));
+  scene.add(new THREE.AmbientLight(0x8899aa, 0.42));
 
   // ---------- traffic ----------
   const traffic = buildTraffic(scene, city.traffic);
@@ -201,7 +201,13 @@ async function boot() {
   // 1024 px faces are 4x cheaper than 2048 and still give 11.4 px/deg, which covers
   // beta up to about 0.55 without visible softness; the 2048 tier is reserved for the
   // high-beta path where the warp really does magnify.
-  const panorama = new Panorama(renderer, 4096, 2048, 1024);
+  // 512-px faces, not 1024.
+  //
+  // Face resolution is the dominant per-frame cost: six faces at 1024 is 6.3 M pixels
+  // before the composite even starts, and the measured frame rate was 0.09 fps while
+  // moving. 512 is a quarter of the pixels, and with the render-beta cap now at 0.80 the
+  // extra detail was not reaching the screen anyway.
+  const panorama = new Panorama(renderer, 2048, 1024, 512);
 
   // Declared before mountUI so the demo callback can reach it.
   const hintEl = document.getElementById('walkhint');
@@ -231,6 +237,7 @@ async function boot() {
   // ---------- loop ----------
   const clock = new THREE.Clock();
   let coordTime = 0;
+  let smoothBeta = 0;   // eased beta, see the render block
   let hud = { fps: 0, beta: 0, gamma: 1, c: 0, properTime: 0, coordTime: 0,
               dopplerForward: 1, dopplerBackward: 1 };
   let fpsAcc = 0, fpsN = 0, hudAcc = 0;
@@ -251,7 +258,12 @@ async function boot() {
 
   function frame() {
     requestAnimationFrame(frame);
-    const dt = Math.min(clock.getDelta(), 0.05);
+    // rawDelta is the real elapsed time; dt is the simulation step clamped to 50 ms so a
+    // stalled tab cannot teleport the player. The two must stay separate: using the clamped
+    // dt to accumulate the FPS counter froze the readout at exactly 20 fps on any slow
+    // machine, because dt stopped varying.
+    const rawDelta = clock.getDelta();
+    const dt = Math.min(rawDelta, 0.05);
 
     // ---- who is moving? ----
     // Earth frame: the city is at rest and the pilot flies through it.
@@ -272,7 +284,26 @@ async function boot() {
     // being a picture of a city at all. We cap the value fed to the shader so the top of
     // the slider still reads as a street being stretched, not as noise.
     const betaTrue = Math.min(0.99995, walkSpeed / Math.max(state.c, 1e-6));
-    const beta = Math.min(0.97, betaTrue);
+    // 0.80, not 0.97.
+    //
+    // A 46-degree lens at beta 0.97 has to sample 235 degrees of world -- more than a
+    // hemisphere, compressed into one screen. At that point every object spans so much of
+    // the frame that the picture stops being a street and becomes smeared grey. Measured
+    // the usable range: 0.60 covers 89 degrees and still reads perfectly; 0.80 covers 126
+    // and is dramatic but keeps its shape; 0.90 covers 166 and is already unreadable.
+    const BETA_RENDER_CAP = 0.80;
+    const betaTarget = Math.min(BETA_RENDER_CAP, betaTrue);
+
+    // Ease beta instead of jumping to it.
+    //
+    // Speed collapses to zero the instant you touch anything, and beta is speed/c. Without
+    // smoothing a single grazing frame took the whole picture from a stretched tunnel back
+    // to a normal street and then back again -- several times a second, which is the
+    // flicker. Easing removes the snap while still tracking real speed.
+    const easeRate = betaTarget > smoothBeta ? 9 : 4;   // snap in fast, decay gently
+    smoothBeta += (betaTarget - smoothBeta) * Math.min(1, easeRate * dt);
+
+    const beta = smoothBeta;
     const g = gammaOf(beta);
 
     // time dilation: in the pilot's frame the city's clocks run slow by 1/gamma
@@ -383,7 +414,7 @@ async function boot() {
         // The half-float panorama keeps linear radiance, so it needs less exposure than
         // the direct path -- but 0.62 crushed the tunnel to a murky dark. The pass applies
         // the filmic curve itself, so this is the only tone mapping in this path.
-        exposure: 0.95,
+        exposure: 1.0,
       });
     }
 
@@ -391,7 +422,7 @@ async function boot() {
     worldUI.update(state, { coordTime, gamma: g, beta });
 
     // ---- HUD ----
-    fpsAcc += dt; fpsN++; hudAcc += dt;
+    fpsAcc += rawDelta; fpsN++; hudAcc += rawDelta;
     if (hudAcc > 0.1) {
       hud.fps = Math.round(fpsN / fpsAcc);
       hud.beta = beta;

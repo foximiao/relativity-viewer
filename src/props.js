@@ -29,24 +29,15 @@ const ROOT = 'assets/alley/';
 // windows, aircon units and cameras lay flat on the pavement like objects left on a
 // table -- which is exactly what it looked like.
 const KIT = [
-  { id: 'rollershutter_door',      n: 22, mount: 'wall',   y: 0.0,  face: true },
-  { id: 'rollershutter_window_01', n: 29, mount: 'wall',   y: 3.5,  face: true },
-  { id: 'rollershutter_window_02', n: 22, mount: 'wall',   y: 3.5,  face: true },
-  { id: 'exterior_aircon_unit',    n: 22, mount: 'wall',   y: 4.2,  face: true },
-  { id: 'security_camera_01',      n:  8, mount: 'wall',   y: 3.0,  face: true },
-  { id: 'modular_metal_gutter',    n:  6, mount: 'wall',   y: 2.6,  face: true },
-  { id: 'modular_fire_escape',     n:  8, mount: 'wall',   y: 4.5,  face: true },
-  { id: 'street_lamp_01',          n: 19, mount: 'ground', y: 0.0,  face: false },
+  { id: 'rollershutter_door',      n: 10, mount: 'wall',   y: 0.0,  face: true },
+  { id: 'rollershutter_window_01', n: 13, mount: 'wall',   y: 3.5,  face: true },
+  { id: 'rollershutter_window_02', n: 10, mount: 'wall',   y: 3.5,  face: true },
+  { id: 'exterior_aircon_unit',    n: 10, mount: 'wall',   y: 4.2,  face: true },
+  { id: 'street_lamp_01',          n: 9, mount: 'ground', y: 0.0,  face: false },
   { id: 'street_lamp_02',          n:  8, mount: 'ground', y: 0.0,  face: false },
-  { id: 'metal_trash_can',         n: 22, mount: 'ground', y: 0.0,  face: false },
-  { id: 'utility_box_01',          n: 16, mount: 'ground', y: 0.0,  face: true },
-  { id: 'utility_box_02',          n:  8, mount: 'ground', y: 0.0,  face: true },
-  { id: 'concrete_road_barrier',   n: 16, mount: 'ground', y: 0.0,  face: false },
-  { id: 'water_manhole_cover',     n: 19, mount: 'ground', y: 0.02, face: false },
-  { id: 'modular_street_seating',  n:  5, mount: 'ground', y: 0.0,  face: true },
+  { id: 'metal_trash_can',         n: 10, mount: 'ground', y: 0.0,  face: false },
+  { id: 'utility_box_01',          n: 7, mount: 'ground', y: 0.0,  face: true },
   { id: 'old_tyre',                n:  6, mount: 'ground', y: 0.0,  face: false },
-  { id: 'barrel_stove',            n:  4, mount: 'ground', y: 0.0,  face: false },
-  { id: 'covered_car',             n:  2, mount: 'ground', y: 0.0,  face: false },
 ];
 
 let cached = null;

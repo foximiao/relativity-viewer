@@ -344,6 +344,32 @@ export class Walker {
       if (!freeX && !freeZ) break;
     }
 
+    // Head-on contact: try to deflect along the obstruction instead of stopping dead.
+    //
+    // Stopping zeroes the speed, which zeroes beta, which flips the frame between warped
+    // and normal many times a second -- the flicker. Sliding keeps beta steady, and it is
+    // also what a person does when they brush a wall.
+    if (!freeX && !freeZ && (this.velocity.x !== 0 || this.velocity.z !== 0)) {
+      var speedNow = Math.hypot(this.velocity.x, this.velocity.z);
+      var startAng = Math.atan2(this.velocity.z, this.velocity.x);
+      for (var k2 = 1; k2 <= 6; k2++) {
+        for (var sgn = -1; sgn <= 1; sgn += 2) {
+          var a3 = startAng + sgn * k2 * 0.35;
+          var probeD = Math.min(1.2, PLAYER_RADIUS * 0.9);
+          var nx2 = Math.cos(a3), nz2 = Math.sin(a3);
+          if (!this.blocked(this.position.x + nx2 * probeD, this.position.z + nz2 * probeD)) {
+            // slide: rotate the velocity toward the free direction
+            this.velocity.x = nx2 * speedNow;
+            this.velocity.z = nz2 * speedNow;
+            this.position.x += nx2 * Math.min(0.4, probeD * 0.5);
+            this.position.z += nz2 * Math.min(0.4, probeD * 0.5);
+            sgn = 2;
+            k2 = 7;
+          }
+        }
+      }
+    }
+
     // If we are somehow standing inside geometry -- which happens when the spawn or a
     // teleport lands on a solid cell -- push out along the shallowest direction instead of
     // freezing. Without this the mover reports zero displacement forever while the
@@ -383,7 +409,14 @@ export class Walker {
     );
     this.camera.updateMatrixWorld();
 
-    return { moving: speed > 0.05, speed: speed };
+    // Report the speed AFTER collision resolution.
+    //
+    // speed was captured before the swept step, so whenever a wall zeroed the velocity or
+    // the unstuck search moved the player, the caller still received the pre-collision
+    // value. beta is derived from this number, so the HUD and the shader kept showing a
+    // speed the player no longer had -- the readout froze while the picture changed.
+    var finalSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    return { moving: finalSpeed > 0.05, speed: finalSpeed };
   }
 
   get motionDir() {

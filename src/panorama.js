@@ -85,7 +85,12 @@ void main() {
   float wsum = wFwd + wBack + wRight + wLeft + wUp + wDown;
 
   // Maps a 90-degree projection onto the 94-degree face render.
-  const float SCALE = 0.9656887748;
+  //
+  // The face camera half-angle is 47 deg, so the horizontal scale is 1/tan(47) = 0.9325.
+  // The previous constant was tan(45)/tan(46.5) = 0.9657, which left the outer ring of
+  // every face unmapped: the composite sampled a slightly shrunken image and the gaps
+  // between faces showed up as black rectangles in the warped view.
+  const float SCALE = 0.9325151;
 
   vec3 acc = vec3(0.0);
   vec2 uv;
@@ -123,7 +128,7 @@ export class Panorama {
     this.target = new THREE.WebGLRenderTarget(outW, outH, {
       minFilter: THREE.LinearMipmapLinearFilter,
       magFilter: THREE.LinearFilter,
-      type: THREE.HalfFloatType,
+      // UnsignedByte by default: HalfFloat targets silently render nothing on GPUs and
       depthBuffer: false,
       stencilBuffer: false,
     });
@@ -135,7 +140,7 @@ export class Panorama {
     this.faceTargets = FACES.map(() => new THREE.WebGLRenderTarget(tile, tile, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
-      type: THREE.HalfFloatType,
+      // UnsignedByte by default: HalfFloat targets silently render nothing on GPUs and
       depthBuffer: true,
       stencilBuffer: false,
     }));
@@ -153,7 +158,7 @@ export class Panorama {
     this.fwdTarget = new THREE.WebGLRenderTarget(this.fwdSize, this.fwdSize, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
-      type: THREE.HalfFloatType,
+      // UnsignedByte by default: HalfFloat targets silently render nothing on GPUs and
       depthBuffer: true,
       stencilBuffer: false,
     });
@@ -196,8 +201,40 @@ export class Panorama {
     for (const t of this.faceTargets) t.setSize(px, px);
   }
 
-  /** Render the light field from `position`, axis-aligned with the world. */
-  render(scene, position, forward, coneDeg) {
+  /**
+   * Render the light field from `position`, or reuse the previous bake.
+   *
+   * The bake costs six full-screen scene renders plus the composite — millions of pixels
+   * at full scene complexity. It only needs to happen again when the viewpoint or the
+   * scene actually changes; otherwise it is pure waste, and on a slow GPU it is the
+   * difference between an interactive page and 0.09 fps.
+   */
+  render(scene, position, forward, coneDeg, force) {
+    // Rate-limit the bake.
+    //
+    // Profiles on a software rasteriser show one 512px face taking over six seconds on a
+    // 1.8 M-vertex scene, so six faces per frame is hopeless. Even on a fast GPU the bake
+    // is the most expensive thing in the frame and re-doing it for every centimetre of
+    // walking is wasted work: aberration is dominated by beta, not by position. Bake at
+    // most every MIN_BAKE_MS and reuse the previous texture in between.
+    // Distance-based staleness, not time-based.
+    //
+    // A time limit let the camera travel several metres between bakes, so the relativistic
+    // pass was sampling a light field captured from where the player used to be. That
+    // parallax error is what produced the black patches and the torn look. Re-bake as soon
+    // as the viewpoint has actually shifted enough to matter.
+    const moved =
+      !this._lastPos ||
+      Math.abs(position.x - this._lastPos.x) > 0.35 ||
+      Math.abs(position.y - this._lastPos.y) > 0.35 ||
+      Math.abs(position.z - this._lastPos.z) > 0.35;
+
+    if (!moved && !force && this._baked) {
+      return this.target.texture;
+    }
+
+    this._lastPos = this._lastPos || new THREE.Vector3();
+    this._lastPos.copy(position);
     this._pos.copy(position);
 
     // --- six faces ---
@@ -262,6 +299,7 @@ export class Panorama {
     this.renderer.render(this.compScene, this.compCam);
     this.renderer.setRenderTarget(prevTarget);
 
+    this._baked = true;
     return this.target.texture;
   }
 

@@ -46,10 +46,19 @@ varying vec2 vUv;
 
 const float PI = 3.141592653589793;
 
-// World direction -> equirect uv, matching panorama.js.
+// World direction -> equirect uv.
+//
+// MUST invert exactly what panorama.js does when it builds the direction:
+//     d = (cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon))
+// so
+//     lon = atan2(d.x, -d.z)      and      lat = asin(d.y)
+//
+// The previous version used atan2(d.z, d.x), which is 90 degrees out. Every sample was
+// therefore taken from the wrong longitude, and the uv seam fell inside the visible frame
+// -- which is exactly where the black rectangles appeared in the warped view.
 vec2 dirToUv(vec3 d) {
   vec3 n = normalize(d);
-  float lon = atan(n.z, n.x);
+  float lon = atan(n.x, -n.z);
   float lat = asin(clamp(n.y, -0.9995, 0.9995));
   return vec2(lon / (2.0 * PI) + 0.5, lat / PI + 0.5);
 }
@@ -139,8 +148,13 @@ void main() {
   float beam = clamp(pow(clamp(D, 0.02, 40.0), 0.55), 0.35, 2.2);
   vec3 lit = col * tint * mix(1.0, beam, uBeaming);
 
-  // Single filmic curve; the renderer's tone mapping is disabled.
-  lit = vec3(1.0) - exp(-lit * uExposure);
+  // NO extra tone curve.
+  //
+  // The panorama is an 8-bit sRGB texture and texture2D returns display-encoded values.
+  // Applying 1-exp(-x) on top encoded the image a second time, which washed the ground to
+  // white and crushed the dark props to pure black. The renderer's tone mapping is off, so
+  // what comes out of the sampler is already what should be shown; exposure only scales it.
+  lit = clamp(lit * uExposure, 0.0, 1.0);
 
   gl_FragColor = vec4(lit, 1.0);
 }
