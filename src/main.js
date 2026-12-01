@@ -241,6 +241,8 @@ async function boot() {
   let hud = { fps: 0, beta: 0, gamma: 1, c: 0, properTime: 0, coordTime: 0,
               dopplerForward: 1, dopplerBackward: 1 };
   let fpsAcc = 0, fpsN = 0, hudAcc = 0;
+  let qualityBad = 0;      // consecutive slow frames, for the auto-downgrade
+  let autoQuality = 2;     // remaining downgrade steps
 
   function resize() {
     const w = innerWidth, h = innerHeight;
@@ -421,12 +423,46 @@ async function boot() {
     // ---- in-world readouts ----
     worldUI.update(state, { coordTime, gamma: g, beta });
 
+    // ---- adaptive quality ----
+    //
+    // On a machine where WebGL falls back to software rasterisation, a 0.47 M-vertex city
+    // plus a six-face panorama bake runs at about one frame per second: the picture keeps
+    // up but the player does not, which feels like walking into an invisible wall and
+    // teleporting. Detect sustained slowness and shrink what costs the most, twice.
+    // On real hardware these thresholds are never reached.
+    if (rawDelta > 0.14) qualityBad += 1;
+    else qualityBad = Math.max(0, qualityBad - 1);
+
+    if (qualityBad > 10 && autoQuality > 0) {
+      autoQuality -= 1;
+      qualityBad = 0;
+      if (autoQuality === 1) {
+        panorama.setFaceSize(256);
+        panorama.setSize(1024, 512);
+        console.info('[quality] reduced: 256px faces, 1024x512 panorama');
+      } else {
+        panorama.setFaceSize(128);
+        panorama.setSize(512, 256);
+        console.info('[quality] reduced again: minimum quality');
+      }
+    }
+
     // ---- HUD ----
     fpsAcc += rawDelta; fpsN++; hudAcc += rawDelta;
     if (hudAcc > 0.1) {
       hud.fps = Math.round(fpsN / fpsAcc);
-      hud.beta = beta;
-      hud.gamma = g;
+      hud.beta = beta;          // smoothed and capped: what the shader renders
+      // 0.9994 rounds to 0.999 at three decimals; anything at or above 0.9995 would print
+      // as "1.000", which no massive observer can reach.
+      hud.betaRaw = Math.min(0.9994, Math.max(betaTrue, 0));
+      hud.speed = walkSpeed;    // actual m/s from the mover
+      // gamma follows the beta the user SEES. Otherwise the three numbers contradict each
+      // other: the video showed "21.0 m/s · beta 0.899 · gamma 1.399", and gamma 1.399
+      // belongs to beta 0.70, which is what 21/30 actually is.
+      // A massive observer cannot reach c: the mover lets walkSpeed equal state.c, which
+      // would give beta 1.000 and a meaningless gamma. Report it honestly just below the
+      // limit so the numbers on screen stay physical.
+      hud.gamma = gammaOf(Math.min(0.9994, Math.max(betaTrue, 0)));
       hud.c = state.c;
       hud.coordTime = coordTime;
       hud.properTime = properTime(coordTime, beta);

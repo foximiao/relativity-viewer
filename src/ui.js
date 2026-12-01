@@ -313,11 +313,16 @@ export function mountUI(container, state, opts = {}) {
     const g = m.gamma ?? gammaOf(0);
     cValue.textContent = fmt(m.c, 0) + ' m/s';
     cValue.dataset.tone = Math.log10(m.c) < 3 ? 'hot' : Math.log10(m.c) < 6 ? 'warm' : 'cool';
-    // Show the walking speed in m/s next to beta/gamma: the slider sets how fast you
-    // walk, and beta follows from beta = speed / c.
-    var shownSpeed = (state.c * (m.beta ?? 0));
-    vValue.textContent = shownSpeed.toFixed(1) + ' m/s  ·  β ' + (m.beta ?? 0).toFixed(3) + '  ·  γ ' + g.toFixed(3);
-    metricNodes.v.val.textContent = fmt((m.beta ?? 0) * (m.c ?? 0), 0) + ' m/s';
+    // Show the ACTUAL walking speed.
+    //
+    // This used to be reconstructed as c * beta, but beta is the smoothed render value and
+    // is capped at 0.80, so the readout disagreed with the physics beside it: the video
+    // showed "21.0 m/s · beta 0.899 · gamma 1.399" where gamma 1.399 is beta 0.70. The
+    // speed comes straight from the mover now, and beta shown is the honest speed/c.
+    var actualSpeed = (typeof m.speed === 'number') ? m.speed : (state.c * (m.betaRaw ?? m.beta ?? 0));
+    var trueBeta = (m.betaRaw != null) ? m.betaRaw : (m.beta ?? 0);
+    vValue.textContent = actualSpeed.toFixed(1) + ' m/s  ·  β ' + trueBeta.toFixed(3) + '  ·  γ ' + g.toFixed(3);
+    metricNodes.v.val.textContent = fmt(actualSpeed, 0) + ' m/s';
     metricNodes.beta.val.textContent = (m.beta ?? 0).toFixed(4);
     metricNodes.gamma.val.textContent = g.toFixed(4);
     metricNodes.forward.val.textContent = '×' + (m.dopplerForward ?? 1).toFixed(3);
