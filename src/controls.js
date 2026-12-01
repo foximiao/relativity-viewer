@@ -190,18 +190,35 @@ export class Walker {
     this.keys.clear();
   }
 
+  /** Half-size of the walkable square, in metres. */
+  get limit() {
+    const occ = this.city.occupancy;
+    if (!occ) return Infinity;
+    return (occ.N / 2) * occ.CELL - PLAYER_RADIUS - occ.CELL;
+  }
+
   blocked(x, z) {
     const occ = this.city.occupancy;
     if (!occ) return false;
 
-    // Hard boundary at the edge of the modelled block. Without it you can walk straight
-    // out of the city and stare into empty space, which is what made the world look like
-    // it fell apart at high speed.
-    const LIMIT = (occ.N / 2 - 3) * occ.CELL;
-    if (Math.abs(x) > LIMIT || Math.abs(z) > LIMIT) return true;
-
+    // A boundary must block crossing, not merely being outside.
+    //
+    // The old test rejected any point beyond the limit. A fast step could overshoot it, and
+    // from there EVERY candidate direction was outside too -- so the player was pinned
+    // outside the world with zero velocity, unable to walk back in. Treat out-of-bounds as
+    // solid only when the move would be going FURTHER out; allow anything heading back.
     const grid = occ.grid, N = occ.N, CELL = occ.CELL;
     const r = PLAYER_RADIUS;
+    const LIMIT = this.limit;
+
+    if (Math.abs(x) > LIMIT) {
+      // allowed only if this reduces the overshoot relative to where we currently are
+      if (Math.abs(x) >= Math.abs(this.position.x)) return true;
+    }
+    if (Math.abs(z) > LIMIT) {
+      if (Math.abs(z) >= Math.abs(this.position.z)) return true;
+    }
+
     for (var a = 0; a < 8; a++) {
       var ang = (a / 8) * Math.PI * 2;
       var px = x + Math.cos(ang) * r;
@@ -279,7 +296,21 @@ export class Walker {
     var stepZ = this.velocity.z * dt;
     var dist = Math.hypot(stepX, stepZ);
     var maxSub = PLAYER_RADIUS * 0.5;
-    var subs = Math.max(1, Math.min(400, Math.ceil(dist / maxSub)));
+
+    // Clamp the DISTANCE, not the sub-step count.
+    //
+    // Capping subs at 400 silently truncated the motion once a frame covered more than
+    // 220 m, so a very fast player advanced a fraction of what their speed implied and then
+    // lurched. Clamping the distance keeps the relationship between speed and displacement
+    // honest: above the cap you simply do not move faster, even though beta still rises.
+    var MAX_STEP = 40;
+    if (dist > MAX_STEP) {
+      var k = MAX_STEP / dist;
+      stepX *= k;
+      stepZ *= k;
+      dist = MAX_STEP;
+    }
+    var subs = Math.max(1, Math.ceil(dist / maxSub));
 
     // Each axis is resolved independently and only the BLOCKED axis loses its velocity.
     //
@@ -289,23 +320,58 @@ export class Walker {
     // vanished at the same instant. Sliding along walls is the fix for all three.
     var sx = stepX / subs;
     var sz = stepZ / subs;
+    var freeX = true;
+    var freeZ = true;
+
     for (var sIdx = 0; sIdx < subs; sIdx++) {
-      var blockedX = sx !== 0 && this.blocked(this.position.x + sx, this.position.z);
-      var blockedZ = sz !== 0 && this.blocked(this.position.x, this.position.z + sz);
+      if (freeX && sx !== 0) {
+        if (!this.blocked(this.position.x + sx, this.position.z)) {
+          this.position.x += sx;
+        } else {
+          freeX = false;
+          this.velocity.x = 0;
+        }
+      }
+      if (freeZ && sz !== 0) {
+        if (!this.blocked(this.position.x, this.position.z + sz)) {
+          this.position.z += sz;
+        } else {
+          freeZ = false;
+          this.velocity.z = 0;
+        }
+      }
+      // Nothing can move any further this frame.
+      if (!freeX && !freeZ) break;
+    }
 
-      if (!blockedX) this.position.x += sx;
-      else this.velocity.x = 0;
-
-      if (!blockedZ) this.position.z += sz;
-      else this.velocity.z = 0;
-
-      // Both axes are pinned: nothing more can happen this frame.
-      if (blockedX && blockedZ) break;
-      // The remaining sub-steps would slide along the wall; keep going so a diagonal
-      // approach still travels the full distance along the free axis.
-      if (blockedX) { sx = 0; stepX = 0; }
-      if (blockedZ) { sz = 0; stepZ = 0; }
-      if (sx === 0 && sz === 0) break;
+    // If we are somehow standing inside geometry -- which happens when the spawn or a
+    // teleport lands on a solid cell -- push out along the shallowest direction instead of
+    // freezing. Without this the mover reports zero displacement forever while the
+    // acceleration keeps building velocity, and the next free frame jumps.
+    if (this.blocked(this.position.x, this.position.z)) {
+      // Search outward in expanding rings.
+      //
+      // A single ring at 2.4 m is not enough: building footprints in this city are tens of
+      // metres across, so a point pushed inside one stays inside. Ring by ring until we
+      // find genuinely free space, and give up only after a generous radius.
+      var bestX = this.position.x, bestZ = this.position.z;
+      var found = false;
+      outer:
+      for (var ring = 1; ring <= 24; ring++) {
+        var pushR = PLAYER_RADIUS * (1.6 + ring * 1.4);
+        for (var pa = 0; pa < 24; pa++) {
+          var ang2 = (pa / 24) * Math.PI * 2;
+          var cx = this.position.x + Math.cos(ang2) * pushR;
+          var cz = this.position.z + Math.sin(ang2) * pushR;
+          if (!this.blocked(cx, cz)) { bestX = cx; bestZ = cz; found = true; break outer; }
+        }
+      }
+      if (found) {
+        this.position.x = bestX;
+        this.position.z = bestZ;
+      }
+      this.velocity.x = 0;
+      this.velocity.z = 0;
     }
 
     this.camera.position.set(this.position.x, this.eyeHeight, this.position.z);
