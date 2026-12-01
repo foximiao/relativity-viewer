@@ -145,9 +145,26 @@ export function mountUI(container, state, opts = {}) {
     vChips.appendChild(b);
   }
 
+  // ---- one-click demo ----
+  //
+  // The single biggest usability complaint was "the effect is gone". It was not gone: at
+  // the default c, reaching a visible beta needs ~250 m/s, and the clear street is only
+  // ~307 m long, so you hit the far end about a second after the effect starts. Lowering c
+  // gives the same beta at a speed you can actually sustain: c = 30 m/s with 25 m/s of
+  // travel is beta 0.83 and lasts ten seconds instead of one.
+  //
+  // This button sets that combination and starts walking, so the effect is unmissable.
+  const demo = el('button', 'btn demo-btn', '\u4e00\u952e\u770b\u6548\u679c \u00b7 Show me');
+  demo.addEventListener('click', () => {
+    state.set({ c: 30, cSliderT: sliderTFromC(30), walkSpeed: 25 });
+    cSlider.value = String(sliderTFromC(30));
+    vSlider.value = String(speedToT(25));
+    if (opts && typeof opts.onDemo === 'function') opts.onDemo();
+  });
+
   const keysHint = el('p', 'hint', t(lang(), 'hint.walk'));
 
-  vSec.append(vValue, vSlider, vChips, keysHint);
+  vSec.append(vValue, vSlider, vChips, demo, keysHint);
 
   // The street/aerial switcher is gone: there is one free-roam view now.
 

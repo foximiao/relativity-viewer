@@ -203,15 +203,25 @@ async function boot() {
   // high-beta path where the warp really does magnify.
   const panorama = new Panorama(renderer, 4096, 2048, 1024);
 
+  // Declared before mountUI so the demo callback can reach it.
+  const hintEl = document.getElementById('walkhint');
+  let hintTimer = null;
+
   const ui = mountUI(document.getElementById('ui'), state, {
     stats: { buildings: city.stats.buildings, roads: city.stats.roads },
+    // The demo sets c and the walking speed, then walks for the user so the effect is
+    // actually seen rather than merely configured.
+    onDemo: () => {
+      walker.keys.add('KeyW');
+      if (hintEl) hintEl.classList.add('hidden');
+      // release after a moment so the user is left in control, still moving
+      setTimeout(() => walker.keys.delete('KeyW'), 2500);
+    },
   });
 
   if (loader) loader.classList.add('hidden');
 
   // Fade the control hint once the player has actually moved.
-  const hintEl = document.getElementById('walkhint');
-  let hintTimer = null;
 
   // small debug handle: lets the headless smoke test drive the page
   window.__relativity = { state, city, camera, walker, renderer, scene, panorama, pass };
@@ -337,7 +347,13 @@ async function boot() {
     // significant work. Below roughly beta = 0.5 the world barely compresses, so the
     // direct render is both more accurate and cleaner; using the panorama there just
     // introduced resampling artefacts for no visible relativistic benefit.
-    const needsPanorama = beta > 0.5 && (state.showAberration || state.showDoppler || state.showBeaming);
+    // Almost any beta: the effect must be visible as soon as you move.
+    //
+    // This threshold used to be 0.5, which meant the entire relativistic pipeline was
+    // skipped below half the speed of light. Walking at 1.4 m/s with c set to 3 m/s gives
+    // beta = 0.47 -- a 15% contraction and a visible colour shift -- and the site showed a
+    // perfectly ordinary street. That is why the effect looked like it had disappeared.
+    const needsPanorama = beta > 0.03 && (state.showAberration || state.showDoppler || state.showBeaming);
 
     if (!needsPanorama) {
       renderer.setRenderTarget(null);
@@ -364,9 +380,10 @@ async function boot() {
         doppler: state.showDoppler,
         aberration: state.showAberration,
         beaming: state.showBeaming,
-        // The half-float panorama keeps linear radiance, so the pass needs a lower
-        // exposure than the direct path: at 1.15 the tunnel washed out to near-white.
-        exposure: 0.62,
+        // The half-float panorama keeps linear radiance, so it needs less exposure than
+        // the direct path -- but 0.62 crushed the tunnel to a murky dark. The pass applies
+        // the filmic curve itself, so this is the only tone mapping in this path.
+        exposure: 0.95,
       });
     }
 

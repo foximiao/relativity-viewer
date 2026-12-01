@@ -70,16 +70,19 @@ void main() {
 
   float ax = abs(d.x), ay = abs(d.y), az = abs(d.z);
 
-  // Blend between faces instead of switching abruptly at the dominant axis: a hard
-  // switch puts a one-pixel discontinuity wherever the ordering flips, which is what
-  // produced visible vertical seams.
-  float wFwd = pow(max(0.0, -d.z), 5.0);
-  float wBack = pow(max(0.0, d.z), 5.0);
-  float wRight = pow(max(0.0, d.x), 5.0);
-  float wLeft = pow(max(0.0, -d.x), 5.0);
-  float wUp = pow(max(0.0, d.y), 5.0);
-  float wDown = pow(max(0.0, -d.y), 5.0);
-  float wsum = max(wFwd + wBack + wRight + wLeft + wUp + wDown, 1e-6);
+  // Blend between faces by inverse angular distance from each face centre.
+  //
+  // This used to be pow(component, 5). That has a singularity at the equator: the up
+  // and down faces weigh zero there while the four side faces are at their weakest, so
+  // the normalising sum collapsed toward zero and the division amplified floating-point
+  // noise into a hard horizontal seam across the frame.
+  float wFwd   = 1.0 / pow(max(0.001, 1.0 + d.z * 0.999), 3.0);
+  float wBack  = 1.0 / pow(max(0.001, 1.0 - d.z * 0.999), 3.0);
+  float wRight = 1.0 / pow(max(0.001, 1.0 - d.x * 0.999), 3.0);
+  float wLeft  = 1.0 / pow(max(0.001, 1.0 + d.x * 0.999), 3.0);
+  float wUp    = 1.0 / pow(max(0.001, 1.0 - d.y * 0.999), 3.0);
+  float wDown  = 1.0 / pow(max(0.001, 1.0 + d.y * 0.999), 3.0);
+  float wsum = wFwd + wBack + wRight + wLeft + wUp + wDown;
 
   // Maps a 90-degree projection onto the 94-degree face render.
   const float SCALE = 0.9656887748;
