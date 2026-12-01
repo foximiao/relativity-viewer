@@ -128,7 +128,9 @@ export class Panorama {
     this.target = new THREE.WebGLRenderTarget(outW, outH, {
       minFilter: THREE.LinearMipmapLinearFilter,
       magFilter: THREE.LinearFilter,
-      // UnsignedByte by default: HalfFloat targets silently render nothing on GPUs and
+      // UnsignedByte explicitly: HalfFloat targets silently render nothing on GPUs and
+      // software rasterisers that lack the format.
+      type: THREE.UnsignedByteType,
       depthBuffer: false,
       stencilBuffer: false,
     });
@@ -140,7 +142,9 @@ export class Panorama {
     this.faceTargets = FACES.map(() => new THREE.WebGLRenderTarget(tile, tile, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
-      // UnsignedByte by default: HalfFloat targets silently render nothing on GPUs and
+      // UnsignedByte explicitly: HalfFloat targets silently render nothing on GPUs and
+      // software rasterisers that lack the format.
+      type: THREE.UnsignedByteType,
       depthBuffer: true,
       stencilBuffer: false,
     }));
@@ -158,7 +162,9 @@ export class Panorama {
     this.fwdTarget = new THREE.WebGLRenderTarget(this.fwdSize, this.fwdSize, {
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
-      // UnsignedByte by default: HalfFloat targets silently render nothing on GPUs and
+      // UnsignedByte explicitly: HalfFloat targets silently render nothing on GPUs and
+      // software rasterisers that lack the format.
+      type: THREE.UnsignedByteType,
       depthBuffer: true,
       stencilBuffer: false,
     });
