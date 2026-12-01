@@ -19,6 +19,21 @@
 
 两张图都是无头 Chrome 实拍，不是合成图。
 
+## Running it locally
+
+GitHub Pages is fine for sharing but painful for checking your own changes: this
+network needs about 20 seconds per request, so a page load takes minutes. Everything
+here is static files, so a local server is identical and ready in under 5 seconds.
+
+```
+dev.cmd              :: double-click
+.\dev.ps1            :: start and open the browser
+.\dev.ps1 -Port 8130 -NoOpen
+```
+
+Then open <http://127.0.0.1:8123/>. Stop it with `Get-Process node | Stop-Process`.
+
+No build step and no dependencies to install: plain ES modules plus a vendored three.js.
 ## What It Is
 
 **一座可以自己走进去的城市。** WASD 走路、鼠标拖拽看四周、Shift 加速——然后你可以随时把光速从 2.99 亿 m/s 拧到 2 m/s，亲眼看着自己走的这条街被相对论改写。
