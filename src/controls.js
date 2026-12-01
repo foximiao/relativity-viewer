@@ -281,24 +281,31 @@ export class Walker {
     var maxSub = PLAYER_RADIUS * 0.5;
     var subs = Math.max(1, Math.min(400, Math.ceil(dist / maxSub)));
 
+    // Each axis is resolved independently and only the BLOCKED axis loses its velocity.
+    //
+    // The previous version killed BOTH axes the moment either one hit something. Walking
+    // diagonally along a wall therefore stopped dead, which is the stutter that made
+    // strafing unusable -- and because speed is what feeds beta, the relativistic effect
+    // vanished at the same instant. Sliding along walls is the fix for all three.
+    var sx = stepX / subs;
+    var sz = stepZ / subs;
     for (var sIdx = 0; sIdx < subs; sIdx++) {
-      var sx = stepX / subs;
-      var sz = stepZ / subs;
-      var movedX = false, movedZ = false;
-      if (sx !== 0 && !this.blocked(this.position.x + sx, this.position.z)) {
-        this.position.x += sx;
-        movedX = true;
-      }
-      if (sz !== 0 && !this.blocked(this.position.x, this.position.z + sz)) {
-        this.position.z += sz;
-        movedZ = true;
-      }
-      // stop the whole motion at the first blocked sub-step
-      if ((!movedX && sx !== 0) || (!movedZ && sz !== 0)) {
-        this.velocity.x = 0;
-        this.velocity.z = 0;
-        break;
-      }
+      var blockedX = sx !== 0 && this.blocked(this.position.x + sx, this.position.z);
+      var blockedZ = sz !== 0 && this.blocked(this.position.x, this.position.z + sz);
+
+      if (!blockedX) this.position.x += sx;
+      else this.velocity.x = 0;
+
+      if (!blockedZ) this.position.z += sz;
+      else this.velocity.z = 0;
+
+      // Both axes are pinned: nothing more can happen this frame.
+      if (blockedX && blockedZ) break;
+      // The remaining sub-steps would slide along the wall; keep going so a diagonal
+      // approach still travels the full distance along the free axis.
+      if (blockedX) { sx = 0; stepX = 0; }
+      if (blockedZ) { sz = 0; stepZ = 0; }
+      if (sx === 0 && sz === 0) break;
     }
 
     this.camera.position.set(this.position.x, this.eyeHeight, this.position.z);
