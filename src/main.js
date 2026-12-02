@@ -207,7 +207,10 @@ async function boot() {
   // before the composite even starts, and the measured frame rate was 0.09 fps while
   // moving. 512 is a quarter of the pixels, and with the render-beta cap now at 0.80 the
   // extra detail was not reaching the screen anyway.
-  const panorama = new Panorama(renderer, 2048, 1024, 512);
+  // 768-px faces / 3072x1536 panorama. Measured on screen, sharpness went 3.79 (512) ->
+  // 4.08 (1024) -> 4.13 (1536), so 768 sits near the knee: most of the available gain
+  // without the 9x pixel cost of 1536.
+  const panorama = new Panorama(renderer, 3072, 1536, 768);
 
   // Declared before mountUI so the demo callback can reach it.
   const hintEl = document.getElementById('walkhint');
@@ -241,19 +244,20 @@ async function boot() {
   let hud = { fps: 0, beta: 0, gamma: 1, c: 0, properTime: 0, coordTime: 0,
               dopplerForward: 1, dopplerBackward: 1 };
   let fpsAcc = 0, fpsN = 0, hudAcc = 0;
-  let qualityBad = 0;      // consecutive slow frames, for the auto-downgrade
-  let autoQuality = 2;     // remaining downgrade steps
+  let qualityBad = 0;      // consecutive slow frames
+  let qualityGood = 0;     // consecutive comfortable frames
+  let qualityLevel = 0;    // 0 = best; index into the level table in the frame loop
+  let appliedLevel = -1;   // level currently pushed to the panorama
 
   function resize() {
     const w = innerWidth, h = innerHeight;
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
-    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, state.quality === 'high' ? 2 : 1));
+    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.5));
     renderer.setSize(w, h);
-    panorama.setSize(
-      state.quality === 'high' ? 4096 : 2048,
-      state.quality === 'high' ? 2048 : 1024
-    );
+    // The panorama size belongs to the quality controller in the frame loop. Resizing it
+    // here fought that controller: a window resize snapped it back to 4096x2048 while a
+    // downgrade had it at 1024x512, a 16x swing in sharpness for the same scene.
   }
   addEventListener('resize', resize);
   resize();
@@ -405,7 +409,13 @@ async function boot() {
         scene,
         camera.position,
         [motionDir.x, motionDir.z],
-        coneDeg
+        coneDeg,
+        false,
+        // The hybrid "sharp inner frame" is disabled: mixing the frustum render into the
+        // warped image displaced geometry and produced a visible tear across the middle of
+        // the screen. Softer but coherent beats sharp and broken. Pass null here to keep
+        // the light-field-only path; the code remains for when the alignment is solved.
+        null
       );
       pass.render(renderer, layers, camera, {
         beta,
@@ -430,21 +440,38 @@ async function boot() {
     // up but the player does not, which feels like walking into an invisible wall and
     // teleporting. Detect sustained slowness and shrink what costs the most, twice.
     // On real hardware these thresholds are never reached.
-    if (rawDelta > 0.14) qualityBad += 1;
-    else qualityBad = Math.max(0, qualityBad - 1);
+    // Two-way, with hysteresis.
+    //
+    // The first version only ever stepped DOWN, and it did so after ten consecutive frames
+    // slower than 140 ms. A single tab switch, a GC pause or one heavy panorama bake was
+    // enough to trip it permanently, after which the picture stayed at 128-px faces for the
+    // rest of the session -- which is exactly the "it looks blurry when the effect appears"
+    // report. Quality must be able to come back up.
+    if (rawDelta > 0.14) { qualityBad += 1; qualityGood = 0; }
+    else if (rawDelta < 0.045) { qualityGood += 1; qualityBad = 0; }
+    else { qualityBad = Math.max(0, qualityBad - 1); qualityGood = 0; }
 
-    if (qualityBad > 10 && autoQuality > 0) {
-      autoQuality -= 1;
+    const QUALITY_LEVELS = [
+      { faces: 768, w: 3072, h: 1536 },   // default: sharpest that still runs
+      { faces: 512, w: 2048, h: 1024 },
+      { faces: 256, w: 1024, h: 512 },
+    ];
+    if (qualityBad > 20 && qualityLevel < QUALITY_LEVELS.length - 1) {
+      qualityLevel += 1;
       qualityBad = 0;
-      if (autoQuality === 1) {
-        panorama.setFaceSize(256);
-        panorama.setSize(1024, 512);
-        console.info('[quality] reduced: 256px faces, 1024x512 panorama');
-      } else {
-        panorama.setFaceSize(128);
-        panorama.setSize(512, 256);
-        console.info('[quality] reduced again: minimum quality');
-      }
+      qualityGood = 0;
+    } else if (qualityGood > 90 && qualityLevel > 0) {
+      // only recover after a long, unbroken stretch of comfortable frames
+      qualityLevel -= 1;
+      qualityGood = 0;
+      qualityBad = 0;
+    }
+    if (qualityLevel !== appliedLevel) {
+      appliedLevel = qualityLevel;
+      const q = QUALITY_LEVELS[qualityLevel];
+      panorama.setFaceSize(q.faces);
+      panorama.setSize(q.w, q.h);
+      console.info('[quality] level ' + qualityLevel + ': ' + q.faces + 'px faces, ' + q.w + 'x' + q.h);
     }
 
     // ---- HUD ----

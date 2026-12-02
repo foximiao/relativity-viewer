@@ -70,20 +70,39 @@ void main() {
 
   float ax = abs(d.x), ay = abs(d.y), az = abs(d.z);
 
-  // Blend between faces by inverse angular distance from each face centre.
+  // Pick the DOMINANT face; blend only in a narrow band around its boundary.
   //
-  // This used to be pow(component, 5). That has a singularity at the equator: the up
-  // and down faces weigh zero there while the four side faces are at their weakest, so
-  // the normalising sum collapsed toward zero and the division amplified floating-point
-  // noise into a hard horizontal seam across the frame.
-  float wFwd   = 1.0 / pow(max(0.001, 1.0 + d.z * 0.999), 3.0);
-  float wBack  = 1.0 / pow(max(0.001, 1.0 - d.z * 0.999), 3.0);
-  float wRight = 1.0 / pow(max(0.001, 1.0 - d.x * 0.999), 3.0);
-  float wLeft  = 1.0 / pow(max(0.001, 1.0 + d.x * 0.999), 3.0);
-  float wUp    = 1.0 / pow(max(0.001, 1.0 - d.y * 0.999), 3.0);
-  float wDown  = 1.0 / pow(max(0.001, 1.0 + d.y * 0.999), 3.0);
-  float wsum = wFwd + wBack + wRight + wLeft + wUp + wDown;
-
+  // Blending all six faces by angular proximity sounds smooth, but it is a box blur
+  // applied to the whole image: even a neighbour with 2% weight changes the value, so
+  // every edge is softened. The measured sharpness through this path was 3.5 versus 9.3
+  // for the direct render, and raising the face resolution to 2048 only got to 4.1 --
+  // the blur, not the resolution, was the ceiling.
+  //
+  // Now the dominant face supplies the colour and a neighbour is mixed in only within
+  // 0.12 of the boundary, which is enough to hide the seam without touching the middle
+  // of any face.
+  float ax2 = abs(d.x), ay2 = abs(d.y), az2 = abs(d.z);
+  float best = max(ax2, max(ay2, az2));
+  float second = ax2 + ay2 + az2 - best - min(ax2, min(ay2, az2));
+  float edge = smoothstep(0.0, 0.12, best - second);
+  float wFwd = 0.0, wBack = 0.0, wRight = 0.0, wLeft = 0.0, wUp = 0.0, wDown = 0.0;
+  if (best == az2 && d.z <= 0.0) wFwd = 1.0;
+  else if (best == az2) wBack = 1.0;
+  else if (best == ax2 && d.x >= 0.0) wRight = 1.0;
+  else if (best == ax2) wLeft = 1.0;
+  else if (d.y >= 0.0) wUp = 1.0;
+  else wDown = 1.0;
+  // in the boundary band, feather toward the neighbours by angular proximity
+  float feather = 1.0 - edge;
+  if (feather > 0.001) {
+    wFwd   = mix(wFwd,   pow(max(0.0, -d.z), 4.0), feather);
+    wBack  = mix(wBack,  pow(max(0.0,  d.z), 4.0), feather);
+    wRight = mix(wRight, pow(max(0.0,  d.x), 4.0), feather);
+    wLeft  = mix(wLeft,  pow(max(0.0, -d.x), 4.0), feather);
+    wUp    = mix(wUp,    pow(max(0.0,  d.y), 4.0), feather);
+    wDown  = mix(wDown,  pow(max(0.0, -d.y), 4.0), feather);
+  }
+  float wsum = max(wFwd + wBack + wRight + wLeft + wUp + wDown, 1e-6);
   // Maps a 90-degree projection onto the 94-degree face render.
   //
   // The face camera half-angle is 47 deg, so the horizontal scale is 1/tan(47) = 0.9325.
@@ -149,6 +168,20 @@ export class Panorama {
       stencilBuffer: false,
     }));
 
+    // Screen-resolution render of the camera frustum.
+    //
+    // Sharpness measured 9.3 for a direct render against 4.1 for the panorama at
+    // 6144x3072, and raising the panorama further did not help. Most of the warped
+    // frame is still inside the original frustum, so take those pixels from a direct
+    // render and reserve the light field for the outer ring.
+    this.directTarget = new THREE.WebGLRenderTarget(1024, 1024, {
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      type: THREE.UnsignedByteType,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    this._directVP = new THREE.Matrix4();
     // 94 degrees rather than exactly 90: a small skirt means the composite never
     // samples a clamped face edge at the 45-degree boundaries.
     this.faceCam = new THREE.PerspectiveCamera(94, 1, 0.4, 12000);
@@ -215,7 +248,18 @@ export class Panorama {
    * scene actually changes; otherwise it is pure waste, and on a slow GPU it is the
    * difference between an interactive page and 0.09 fps.
    */
-  render(scene, position, forward, coneDeg, force) {
+  render(scene, position, forward, coneDeg, force, mainCamera) {
+    if (mainCamera) {
+      if (!this.directCam) {
+        this.directCam = new THREE.PerspectiveCamera(mainCamera.fov, mainCamera.aspect, mainCamera.near, mainCamera.far);
+      }
+      this.directCam.fov = mainCamera.fov;
+      this.directCam.aspect = mainCamera.aspect;
+      this.directCam.updateProjectionMatrix();
+      this.directCam.position.copy(mainCamera.position);
+      this.directCam.quaternion.copy(mainCamera.quaternion);
+      this.directCam.updateMatrixWorld(true);
+    }
     // Rate-limit the bake.
     //
     // Profiles on a software rasteriser show one 512px face taking over six seconds on a
@@ -236,7 +280,7 @@ export class Panorama {
       Math.abs(position.z - this._lastPos.z) > 0.35;
 
     if (!moved && !force && this._baked) {
-      return this.target.texture;
+      return { wide: this.target.texture, direct: this.directTarget.texture, directVP: this._directVP };
     }
 
     this._lastPos = this._lastPos || new THREE.Vector3();
@@ -285,7 +329,15 @@ export class Panorama {
       this.renderer.setRenderTarget(this.fwdTarget);
       this.renderer.clear();
       this.renderer.render(scene, this.fwdCam);
+      // direct frustum render: the sharp source for the inner frame
+    if (this.directCam) {
+      this.renderer.setRenderTarget(this.directTarget);
+      this.renderer.clear();
+      this.renderer.render(scene, this.directCam);
       this.renderer.setRenderTarget(prevTarget);
+      this._directVP.multiplyMatrices(this.directCam.projectionMatrix, this.directCam.matrixWorldInverse);
+    }
+    this.renderer.setRenderTarget(prevTarget);
     }
     this.renderer.setRenderTarget(prevTarget);
 
@@ -306,7 +358,16 @@ export class Panorama {
     this.renderer.setRenderTarget(prevTarget);
 
     this._baked = true;
-    return this.target.texture;
+    return this._bundle();
+  }
+
+  /** The texture set the pass expects. Both return paths must produce this shape. */
+  _bundle() {
+    return {
+      wide: this.target.texture,
+      direct: this.directTarget ? this.directTarget.texture : null,
+      directVP: this._directVP,
+    };
   }
 
   dispose() {

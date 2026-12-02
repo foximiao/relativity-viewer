@@ -30,6 +30,9 @@ export const FRAG = /* glsl */ `
 precision highp float;
 
 uniform sampler2D uPano;
+uniform sampler2D uDirect;   // screen-resolution render of the camera frustum
+uniform mat4  uDirectVP;
+uniform float uDirectOn;
 uniform sampler2D uFwd;        // high-resolution forward cone
 uniform mat4  uFwdVP;
 uniform float uFwdOn;
@@ -127,6 +130,30 @@ void main() {
 
   vec3 col = texture2D(uPano, uv).rgb;
 
+  // Prefer the sharp direct render wherever the warped ray is still inside the camera
+  // frustum.
+  //
+  // Sharpness measured on screen: 9.3 for a direct render, 4.1 for the best panorama, and
+  // the panorama saturated there -- tripling its resolution gained 0.3. At beta 0.7 about
+  // half the frame is still inside the original frustum, so those pixels can simply be
+  // the sharp ones. The panorama covers the rest.
+  if (uDirectOn > 0.5) {
+    vec4 dclip = uDirectVP * vec4(sceneDir, 0.0);
+    if (dclip.w > 1e-4) {
+      vec2 duv = (dclip.xy / dclip.w) * 0.5 + 0.5;
+      // How far inside the frustum the sample is, as a smooth edge distance.
+      vec2 e = smoothstep(vec2(0.0), vec2(0.35), duv)
+             * smoothstep(vec2(0.0), vec2(0.35), 1.0 - duv);
+      float inside = e.x * e.y;
+
+      // Only trust the direct render when the warped ray is close to where the direct
+      // camera actually looked. Far from that, the frustum render has no information and
+      // mixing it in produces the displaced, torn edge seen in testing.
+      float agreement = smoothstep(0.25, 0.9, dot(normalize(sceneDir), camDir));
+      col = mix(col, texture2D(uDirect, duv).rgb, inside * agreement);
+    }
+  }
+
 
 
   // ---- Doppler ----
@@ -176,6 +203,9 @@ export class RelativisticPass {
     this.material = new THREE.ShaderMaterial({
       uniforms: {
         uPano: { value: null },
+        uDirect: { value: null },
+        uDirectVP: { value: new THREE.Matrix4() },
+        uDirectOn: { value: 0 },
         uFwd: { value: null },
         uFwdVP: { value: new THREE.Matrix4() },
         uFwdOn: { value: 0 },
@@ -205,6 +235,13 @@ export class RelativisticPass {
     // panorama now returns.
     const isBundle = panoramaTexture && panoramaTexture.wide;
     u.uPano.value = isBundle ? panoramaTexture.wide : panoramaTexture;
+    if (isBundle && panoramaTexture.direct && panoramaTexture.directVP) {
+      u.uDirect.value = panoramaTexture.direct;
+      u.uDirectVP.value.copy(panoramaTexture.directVP);
+      u.uDirectOn.value = 1;
+    } else {
+      u.uDirectOn.value = 0;
+    }
     if (isBundle && panoramaTexture.forward && panoramaTexture.forwardVP) {
       u.uFwd.value = panoramaTexture.forward;
       u.uFwdVP.value.copy(panoramaTexture.forwardVP);
