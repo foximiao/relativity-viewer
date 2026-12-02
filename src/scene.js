@@ -350,8 +350,8 @@ function buildAvenue(roads, project, maxRadius = 620) {
  * result is a closed polyline the camera can follow without ever entering a block.
  */
 function buildRoute(buildings, project) {
-  const CELL = 6;
-  const N = 140;                       // +-420 m
+  const CELL = 1.0;
+  const N = 840;                       // +-420 m at 1 m cells
   const grid = new Uint8Array(N * N);
   const toCell = (x, z) => [Math.floor(x / CELL + N / 2), Math.floor(z / CELL + N / 2)];
 
@@ -367,27 +367,37 @@ function buildRoute(buildings, project) {
       minx = Math.min(minx, x); maxx = Math.max(maxx, x);
       minz = Math.min(minz, z); maxz = Math.max(maxz, z);
     }
-    // inflate by one cell so the camera never grazes a wall
-    for (let x = minx - CELL; x <= maxx + CELL; x += CELL * 0.5) {
-      for (let z = minz - CELL; z <= maxz + CELL; z += CELL * 0.5) {
-        let inside = false;
-        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-          const [xi, zi] = pts[i];
-          const [xj, zj] = pts[j];
-          if (((zi > z) !== (zj > z)) && (x < ((xj - xi) * (z - zi)) / (zj - zi) + xi)) inside = !inside;
-        }
-        if (!inside) continue;
-        const [ci, cj] = toCell(x, z);
-        for (let a = -1; a <= 1; a++) {
-          for (let c = -1; c <= 1; c++) {
-            const ii = ci + a, jj = cj + c;
-            if (ii >= 0 && ii < N && jj >= 0 && jj < N) grid[jj * N + ii] = 1;
-          }
+    // Scanline fill of the footprint.
+    //
+    // The previous version stepped over the bounding box on a fixed lattice and tested
+    // every sample with a ray-crossing loop. That is both slow and inaccurate: samples
+    // land at 0.25 m spacing regardless of the polygon, and thin or concave footprints
+    // end up with ragged, inflated coverage. A scanline over the actual edges fills
+    // exactly the cells the polygon covers, in time proportional to its area.
+    const zMin = minz, zMax = maxz;
+    const rows = Math.max(1, Math.ceil((zMax - zMin) / CELL));
+    for (let r = 0; r <= rows; r++) {
+      const z = zMin + (r / rows) * (zMax - zMin);
+      const xs = [];
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i][0], zi = pts[i][1];
+        const xj = pts[j][0], zj = pts[j][1];
+        if ((zi > z) === (zj > z)) continue;
+        xs.push(((xj - xi) * (z - zi)) / (zj - zi) + xi);
+      }
+      if (xs.length < 2) continue;
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) {
+        const xa = xs[k], xb = xs[k + 1];
+        const cols = Math.max(1, Math.ceil((xb - xa) / CELL));
+        for (let c = 0; c <= cols; c++) {
+          const x = xa + (c / cols) * (xb - xa);
+          const [ci, cj] = toCell(x, z);
+          if (ci >= 0 && ci < N && cj >= 0 && cj < N) grid[cj * N + ci] = 1;
         }
       }
     }
   }
-
   const free = (x, z) => {
     const [ci, cj] = toCell(x, z);
     if (ci < 0 || ci >= N || cj < 0 || cj >= N) return false;

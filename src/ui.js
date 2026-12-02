@@ -162,9 +162,38 @@ export function mountUI(container, state, opts = {}) {
     if (opts && typeof opts.onDemo === 'function') opts.onDemo();
   });
 
+  // ---- why the speed slider alone does nothing ----
+  //
+  // beta = speed / c. With c at its real value, even 900 m/s is 3e-6 of c, so raising the
+  // speed changes nothing at all -- only lowering c does. That is correct physics but it is
+  // not obvious, and it reads as "the effect is broken". This line states it, and turns
+  // into a button that fixes it in one click.
+  const betaHint = el('p', 'hint beta-hint');
+  const betaFix = el('button', 'btn beta-fix', '\u628a\u5149\u901f\u964d\u5230\u53ef\u89c1\u8303\u56f4 \u00b7 lower c to see it');
+  betaFix.style.display = 'none';
+  betaFix.addEventListener('click', () => {
+    const target = Math.max(3, Math.min(300, (state.walkSpeed || 25) / 0.85));
+    state.set({ c: target, cSliderT: sliderTFromC(target) });
+    cSlider.value = String(sliderTFromC(target));
+  });
+  const refreshBetaHint = () => {
+    const beta = (state.walkSpeed || 0) / Math.max(1e-6, state.c || 1);
+    if (beta >= 0.05) {
+      betaHint.textContent = '';
+      betaFix.style.display = 'none';
+    } else {
+      betaHint.textContent =
+        '\u03b2 = \u6b65\u901f \u00f7 \u5149\u901f = ' + beta.toExponential(1) +
+        '\u3002\u63d0\u9ad8\u6b65\u901f\u51e0\u4e4e\u6539\u4e0d\u4e86 \u03b2\uff0c\u964d\u4f4e\u5149\u901f\u624d\u884c\u3002';
+      betaFix.style.display = 'block';
+    }
+  };
+  refreshBetaHint();
+  if (state.subscribe) state.subscribe(refreshBetaHint);
+
   const keysHint = el('p', 'hint', t(lang(), 'hint.walk'));
 
-  vSec.append(vValue, vSlider, vChips, demo, keysHint);
+  vSec.append(vValue, vSlider, vChips, demo, betaHint, betaFix, keysHint);
 
   // The street/aerial switcher is gone: there is one free-roam view now.
 

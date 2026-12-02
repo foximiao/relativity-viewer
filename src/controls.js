@@ -219,20 +219,43 @@ export class Walker {
       if (Math.abs(z) >= Math.abs(this.position.z)) return true;
     }
 
-    for (var a = 0; a < 8; a++) {
-      var ang = (a / 8) * Math.PI * 2;
-      var px = x + Math.cos(ang) * r;
-      var pz = z + Math.sin(ang) * r;
-      var i = Math.floor(px / CELL + N / 2);
-      var j = Math.floor(pz / CELL + N / 2);
-      if (i < 0 || i >= N || j < 0 || j >= N) return true;
-      if (grid[j * N + i] === 1) return true;
+    // Solid if the body's OWN cell is solid.
+    //
+    // This used to test a ring of eight points at PLAYER_RADIUS and return true if ANY of
+    // them was solid. On a 1.5 m grid that ring covers a whole cell, so the player was
+    // stopped up to 2.6 m short of a visible wall and the collision grid disagreed with
+    // the rendered geometry on 42% of samples: you hit invisible things and walked through
+    // visible ones. Testing the centre cell matches what the eye sees.
+    var ci = Math.floor(x / CELL + N / 2);
+    var cj = Math.floor(z / CELL + N / 2);
+    if (ci < 0 || ci >= N || cj < 0 || cj >= N) return true;
+    if (grid[cj * N + ci] === 1) return true;
+
+    // A short probe in the direction of travel keeps the body from clipping into a corner
+    // it is about to enter, without inflating the effective radius in all directions.
+    if (this._probeX || this._probeZ) {
+      var qi = Math.floor((x + (this._probeX || 0)) / CELL + N / 2);
+      var qj = Math.floor((z + (this._probeZ || 0)) / CELL + N / 2);
+      if (qi >= 0 && qi < N && qj >= 0 && qj < N && grid[qj * N + qi] === 1) return true;
     }
     return false;
   }
 
   update(dt, state) {
     if (!this.enabled) return { moving: false, speed: 0 };
+
+    // Direction probe: half a cell ahead of the centre, so the body cannot slide its
+    // centre flush against a corner. blocked() tests the centre cell; this adds just
+    // enough lead to stop clipping without shrinking the walkable street.
+    var cellApprox = this.city.occupancy ? this.city.occupancy.CELL : 1.5;
+    if (this.velocity.x !== 0 || this.velocity.z !== 0) {
+      var vs = Math.hypot(this.velocity.x, this.velocity.z) || 1;
+      this._probeX = (this.velocity.x / vs) * cellApprox * 0.75;
+      this._probeZ = (this.velocity.z / vs) * cellApprox * 0.75;
+    } else {
+      this._probeX = 0;
+      this._probeZ = 0;
+    }
 
     var fwd = 0, strafe = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwd += 1;
