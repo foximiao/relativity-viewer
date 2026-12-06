@@ -32,6 +32,8 @@ export class Walker {
     this.position = new THREE.Vector3(0, 0, 0);
     this.eyeHeight = 1.75;
     this.enabled = true;
+    // Last position at which blocked() was false. Recovery restores it verbatim.
+    this._lastFree = new THREE.Vector3(0, 0, 0);
 
     this.keys = new Set();
     this.dragging = false;
@@ -231,24 +233,16 @@ export class Walker {
     if (ci < 0 || ci >= N || cj < 0 || cj >= N) return true;
     if (grid[cj * N + ci] === 1) return true;
 
-    // Directional clearance.
+    // No look-ahead margin.
     //
-    // Testing a ring in every direction is what produced the phantom walls earlier, while
-    // testing only the centre cell let the camera stand flush against a facade -- and at
-    // high beta aberration swings that wall across the entire frame, which is the reported
-    // "this building crashes into my view". Test only cells AHEAD of the motion, and keep
-    // WALL_MARGIN of clearance there.
-    if (this._probeX || this._probeZ) {
-      const probeLen = Math.hypot(this._probeX, this._probeZ) || 1;
-      const ux = this._probeX / probeLen;
-      const uz = this._probeZ / probeLen;
-      for (let d = CELL; d <= WALL_MARGIN; d += CELL) {
-        const mi = Math.floor((x + ux * d) / CELL + N / 2);
-        const mj = Math.floor((z + uz * d) / CELL + N / 2);
-        if (mi < 0 || mi >= N || mj < 0 || mj >= N) break;
-        if (grid[mj * N + mi] === 1) return true;
-      }
-    }
+    // A 2.6 m forward probe made this report "solid" well before the wall, which is a
+    // brake, not an occupancy test -- and it created a hard discontinuity: 22 cm apart, one
+    // point saw no wall within 2.6 m and the next saw one. Recovery restored a point that
+    // the following frame classified differently, producing a permanent four-frame
+    // oscillation (measured: 89 direction flips in 180 frames).
+    //
+    // The swept sub-steps are 0.55 m, far finer than that discontinuity, so exact testing
+    // is enough to stop cleanly.
     return false;
   }
 
@@ -418,12 +412,25 @@ export class Walker {
       this.velocity.x = 0;
       this.velocity.z = 0;
     }
-    // Last-resort recovery if we ended up inside geometry.
+    // Recovery: restore the last position known to be free.
     //
-    // The previous version searched outward in expanding rings and teleported to the first
-    // free point it found. Near a facade that is several metres away, so the camera jumped
-    // BACKWARDS by 3 m in a single frame -- the "bounce" the user reported. Recovery must
-    // undo the offending movement, not relocate the player.
+    // Every previous version of this searched for free space -- rings, then a backwards
+    // walk -- and both overshoot, because the search cannot know how far back the wall
+    // began. The result was a four-frame oscillation (+113, -226, +113, 0 mm, 89 sign
+    // flips in 180 frames) that reads as the view twitching. Remembering the last good
+    // position and restoring it exactly ends the cycle by construction: the restored point
+    // is free by definition, so the next frame starts from a valid state.
+    if (!this.blocked(this.position.x, this.position.z)) {
+      this._lastFree.set(this.position.x, 0, this.position.z);
+    } else if (this._lastFree.lengthSq() > 0) {
+      this.position.x = this._lastFree.x;
+      this.position.z = this._lastFree.z;
+      this.velocity.x = 0;
+      this.velocity.z = 0;
+    }
+
+    // Fallback: if the saved point is somehow not free either (spawn inside geometry), do
+    // the bounded search. This should never run in normal play.
     if (this.blocked(this.position.x, this.position.z)) {
       // Step back along the direction we came from until free.
       const cell = (this.city.occupancy && this.city.occupancy.CELL) || 1;
