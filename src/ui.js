@@ -350,7 +350,18 @@ export function mountUI(container, state, opts = {}) {
     // speed comes straight from the mover now, and beta shown is the honest speed/c.
     var actualSpeed = (typeof m.speed === 'number') ? m.speed : (state.c * (m.betaRaw ?? m.beta ?? 0));
     var trueBeta = (m.betaRaw != null) ? m.betaRaw : (m.beta ?? 0);
-    vValue.textContent = actualSpeed.toFixed(1) + ' m/s  ·  β ' + trueBeta.toFixed(3) + '  ·  γ ' + g.toFixed(3);
+    // Disclose the display cap rather than hiding it.
+    //
+    // Physics is beta = speed/c, always. The renderer caps the value it feeds the shader at
+    // 0.80 because beyond that a 46-degree lens samples more than a hemisphere and the
+    // image stops being a picture. That cap is a property of the DISPLAY, so say so instead
+    // of quietly altering the number the user reads.
+    var capped = false;
+    if (typeof m.beta === 'number' && trueBeta > m.beta + 1e-4) capped = true;
+    vValue.textContent =
+      actualSpeed.toFixed(1) + ' m/s  ·  β ' + trueBeta.toFixed(3) +
+      '  ·  γ ' + g.toFixed(3) +
+      (capped ? '  ·  \u663e\u793a\u9650\u5e45 \u03b2 ' + m.beta.toFixed(2) : '');
     metricNodes.v.val.textContent = fmt(actualSpeed, 0) + ' m/s';
     metricNodes.beta.val.textContent = (m.beta ?? 0).toFixed(4);
     metricNodes.gamma.val.textContent = g.toFixed(4);

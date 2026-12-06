@@ -292,33 +292,14 @@ async function boot() {
     // being a picture of a city at all. We cap the value fed to the shader so the top of
     // the slider still reads as a street being stretched, not as noise.
     const betaTrue = Math.min(0.99995, walkSpeed / Math.max(state.c, 1e-6));
-    // 0.80, not 0.97.
-    //
-    // A 46-degree lens at beta 0.97 has to sample 235 degrees of world -- more than a
-    // hemisphere, compressed into one screen. At that point every object spans so much of
-    // the frame that the picture stops being a street and becomes smeared grey. Measured
-    // the usable range: 0.60 covers 89 degrees and still reads perfectly; 0.80 covers 126
-    // and is dramatic but keeps its shape; 0.90 covers 166 and is already unreadable.
-    // Wall-aware cap.
-    //
-    // Aberration pulls off-axis world into the frame: at beta 0.38 the 46-degree lens
-    // consumes 69 degrees, so a facade 5 m to the side lands inside the picture and, closer
-    // still, covers all of it. That is correct physics and an unusable shot -- the reported
-    // "this building crashes into my view". Near a facade the render beta is pulled DOWN so
-    // the frame stays a street; the HUD still reports the true value.
-    //
-    // Recompute the wall distance only a few times a second: the search costs 12 rays.
-    wallProbeTimer += dt;
-    if (wallProbeTimer > 0.2) {
-      wallProbeTimer = 0;
-      wallClearance = walker.wallDistance(walker.position.x, walker.position.z, 22);
-    }
-    // 22 m away -> full effect. 4 m away -> about a third. Clamped so it never reaches zero,
-    // because a completely static picture next to a wall would feel broken.
-    const clearanceFactor = Math.min(1, Math.max(0.28, wallClearance / 22));
-    const BETA_RENDER_CAP = 0.80 * clearanceFactor;
-    const betaTarget = Math.min(BETA_RENDER_CAP, betaTrue);
 
+    // Cap only to keep the image renderable, never to suppress a real effect.
+    //
+    // A 46-degree lens at beta 0.97 samples 235 degrees of world, so everything is
+    // compressed into a smear. 0.80 still reads as a stretched street. This is a
+    // display limit, not a physics one -- the HUD reports the true beta and gamma.
+    const BETA_RENDER_CAP = 0.80;
+    const betaTarget = Math.min(BETA_RENDER_CAP, betaTrue);
     // Ease beta instead of jumping to it.
     //
     // Speed collapses to zero the instant you touch anything, and beta is speed/c. Without
