@@ -15,10 +15,6 @@ const DAMPING = 9;
 const LOOK_SENS = 0.0022;
 const PITCH_LIMIT = Math.PI / 2 - 0.08;
 const PLAYER_RADIUS = 1.1;
-// Clearance kept from any facade. At high beta aberration pulls side walls into the middle
-// of the frame, so a camera 1 m from a wall fills the screen with it. 2.6 m keeps a normal
-// street view while still letting the player walk close enough to read the facade.
-const WALL_MARGIN = 2.6;
 
 export class Walker {
   constructor(camera, city, canvas) {
