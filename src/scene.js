@@ -356,7 +356,11 @@ function buildRoute(buildings, project) {
   const toCell = (x, z) => [Math.floor(x / CELL + N / 2), Math.floor(z / CELL + N / 2)];
 
   for (const b of buildings) {
-    if (b.h < 2) continue;
+    // No height filter.
+    //
+    // This skipped footprints under 2 m, but pushBuilding clamps every height up to at least
+    // 3 m and draws them, so those buildings were visible with no collision at all -- the
+    // ones you could walk straight through. Anything that becomes geometry must be solid.
     const pts = b.p.map(([lat, lon]) => {
       const { x, z } = project(lon, lat);
       return [x, z];

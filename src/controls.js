@@ -207,22 +207,18 @@ export class Walker {
 
     // A boundary must block crossing, not merely being outside.
     //
-    // The old test rejected any point beyond the limit. A fast step could overshoot it, and
-    // from there EVERY candidate direction was outside too -- so the player was pinned
-    // outside the world with zero velocity, unable to walk back in. Treat out-of-bounds as
-    // solid only when the move would be going FURTHER out; allow anything heading back.
+    // Hard limit, decided purely from the arguments.
+    //
+    // This used to compare against this.position, so the same coordinate answered
+    // "solid" or "free" depending on where the player already was. The swept solver
+    // probes many candidate points per frame, got inconsistent answers, and resolved an
+    // axis one way and then the other -- the visible result was a multi-metre jump
+    // BACKWARDS when walking into a facade near the edge of the map.
     const grid = occ.grid, N = occ.N, CELL = occ.CELL;
     const r = PLAYER_RADIUS;
     const LIMIT = this.limit;
 
-    if (Math.abs(x) > LIMIT) {
-      // allowed only if this reduces the overshoot relative to where we currently are
-      if (Math.abs(x) >= Math.abs(this.position.x)) return true;
-    }
-    if (Math.abs(z) > LIMIT) {
-      if (Math.abs(z) >= Math.abs(this.position.z)) return true;
-    }
-
+    if (Math.abs(x) > LIMIT || Math.abs(z) > LIMIT) return true;
     // Solid if the body's OWN cell is solid.
     //
     // This used to test a ring of eight points at PLAYER_RADIUS and return true if ANY of
@@ -412,62 +408,62 @@ export class Walker {
       if (!freeX && !freeZ) break;
     }
 
-    // Head-on contact: try to deflect along the obstruction instead of stopping dead.
+    // Head-on contact just stops.
     //
-    // Stopping zeroes the speed, which zeroes beta, which flips the frame between warped
-    // and normal many times a second -- the flicker. Sliding keeps beta steady, and it is
-    // also what a person does when they brush a wall.
-    if (!freeX && !freeZ && (this.velocity.x !== 0 || this.velocity.z !== 0)) {
-      var speedNow = Math.hypot(this.velocity.x, this.velocity.z);
-      var startAng = Math.atan2(this.velocity.z, this.velocity.x);
-      for (var k2 = 1; k2 <= 6; k2++) {
-        for (var sgn = -1; sgn <= 1; sgn += 2) {
-          var a3 = startAng + sgn * k2 * 0.35;
-          var probeD = Math.min(1.2, PLAYER_RADIUS * 0.9);
-          var nx2 = Math.cos(a3), nz2 = Math.sin(a3);
-          if (!this.blocked(this.position.x + nx2 * probeD, this.position.z + nz2 * probeD)) {
-            // slide: rotate the velocity toward the free direction
-            this.velocity.x = nx2 * speedNow;
-            this.velocity.z = nz2 * speedNow;
-            this.position.x += nx2 * Math.min(0.4, probeD * 0.5);
-            this.position.z += nz2 * Math.min(0.4, probeD * 0.5);
-            sgn = 2;
-            k2 = 7;
+    // This used to rotate the velocity to a nearby free direction and nudge the
+    // position along it, to keep beta from collapsing. That reads as being shoved
+    // backwards when you walk into a facade, and near a corner it could push the camera
+    // into the next block. A collision is a collision: stop, and let the player steer.
+    if (!freeX && !freeZ) {
+      this.velocity.x = 0;
+      this.velocity.z = 0;
+    }
+    // Last-resort recovery if we ended up inside geometry.
+    //
+    // The previous version searched outward in expanding rings and teleported to the first
+    // free point it found. Near a facade that is several metres away, so the camera jumped
+    // BACKWARDS by 3 m in a single frame -- the "bounce" the user reported. Recovery must
+    // undo the offending movement, not relocate the player.
+    if (this.blocked(this.position.x, this.position.z)) {
+      // Step back along the direction we came from until free.
+      const cell = (this.city.occupancy && this.city.occupancy.CELL) || 1;
+      const back = new THREE.Vector3(stepX, stepZ);
+      const len = back.length();
+      let fixed = false;
+      if (len > 1e-6) {
+        back.multiplyScalar(1 / len);
+        for (let d = Math.min(len, cell); d <= 12; d += cell) {
+          const bx = this.position.x - back.x * d;
+          const bz = this.position.z - back.z * d;
+          if (!this.blocked(bx, bz)) {
+            this.position.x = bx;
+            this.position.z = bz;
+            fixed = true;
+            break;
           }
         }
       }
-    }
-
-    // If we are somehow standing inside geometry -- which happens when the spawn or a
-    // teleport lands on a solid cell -- push out along the shallowest direction instead of
-    // freezing. Without this the mover reports zero displacement forever while the
-    // acceleration keeps building velocity, and the next free frame jumps.
-    if (this.blocked(this.position.x, this.position.z)) {
-      // Search outward in expanding rings.
-      //
-      // A single ring at 2.4 m is not enough: building footprints in this city are tens of
-      // metres across, so a point pushed inside one stays inside. Ring by ring until we
-      // find genuinely free space, and give up only after a generous radius.
-      var bestX = this.position.x, bestZ = this.position.z;
-      var found = false;
-      outer:
-      for (var ring = 1; ring <= 24; ring++) {
-        var pushR = PLAYER_RADIUS * (1.6 + ring * 1.4);
-        for (var pa = 0; pa < 24; pa++) {
-          var ang2 = (pa / 24) * Math.PI * 2;
-          var cx = this.position.x + Math.cos(ang2) * pushR;
-          var cz = this.position.z + Math.sin(ang2) * pushR;
-          if (!this.blocked(cx, cz)) { bestX = cx; bestZ = cz; found = true; break outer; }
+      // If stepping back does not help, search a short ring -- still bounded, so the
+      // correction stays small enough to read as stopping rather than teleporting.
+      if (!fixed) {
+        search:
+        for (let ring = 1; ring <= 8; ring++) {
+          const rr = cell * ring;
+          for (let pa = 0; pa < 16; pa++) {
+            const ang2 = (pa / 16) * Math.PI * 2;
+            const cx = this.position.x + Math.cos(ang2) * rr;
+            const cz = this.position.z + Math.sin(ang2) * rr;
+            if (!this.blocked(cx, cz)) {
+              this.position.x = cx;
+              this.position.z = cz;
+              break search;
+            }
+          }
         }
-      }
-      if (found) {
-        this.position.x = bestX;
-        this.position.z = bestZ;
       }
       this.velocity.x = 0;
       this.velocity.z = 0;
     }
-
     this.camera.position.set(this.position.x, this.eyeHeight, this.position.z);
     var cp = Math.cos(this.pitch), sp = Math.sin(this.pitch);
     this.camera.lookAt(

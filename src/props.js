@@ -28,16 +28,27 @@ const ROOT = 'assets/alley/';
 // Without this every prop was dropped at y = 0 with a random Y rotation, so doors,
 // windows, aircon units and cameras lay flat on the pavement like objects left on a
 // table -- which is exactly what it looked like.
+// Chosen for a main Tokyo street, not a back alley.
+//
+// The previous set was alley furniture -- old tyres, a barrel stove, aircon units,
+// shutters -- scattered along a boulevard. They read as junk because they are: that
+// collection was scanned from a narrow service lane. What is kept here is what a
+// pedestrian actually sees on a main road: lamps, barriers, bollards, utility boxes,
+// manhole covers, seating, and the occasional parked car under a cover.
+//
+// mount:  ground sits on the pavement, wall hangs on a facade.
+// y:      metres above the street.
+// face:   wall items are turned to face into the street rather than at random.
 const KIT = [
-  { id: 'rollershutter_door',      n: 10, mount: 'wall',   y: 0.0,  face: true },
-  { id: 'rollershutter_window_01', n: 13, mount: 'wall',   y: 3.5,  face: true },
-  { id: 'rollershutter_window_02', n: 10, mount: 'wall',   y: 3.5,  face: true },
-  { id: 'exterior_aircon_unit',    n: 10, mount: 'wall',   y: 4.2,  face: true },
-  { id: 'street_lamp_01',          n: 9, mount: 'ground', y: 0.0,  face: false },
-  { id: 'street_lamp_02',          n:  8, mount: 'ground', y: 0.0,  face: false },
-  { id: 'metal_trash_can',         n: 10, mount: 'ground', y: 0.0,  face: false },
-  { id: 'utility_box_01',          n: 7, mount: 'ground', y: 0.0,  face: true },
-  { id: 'old_tyre',                n:  6, mount: 'ground', y: 0.0,  face: false },
+  { id: 'street_lamp_01',        n: 14, mount: 'ground', y: 0.0,  face: false },
+  { id: 'street_lamp_02',        n: 10, mount: 'ground', y: 0.0,  face: false },
+  { id: 'concrete_road_barrier', n: 10, mount: 'ground', y: 0.0,  face: false },
+  { id: 'utility_box_01',        n:  8, mount: 'ground', y: 0.0,  face: true  },
+  { id: 'utility_box_02',        n:  6, mount: 'ground', y: 0.0,  face: true  },
+  { id: 'water_manhole_cover',   n: 12, mount: 'ground', y: 0.02, face: false },
+  { id: 'modular_street_seating', n: 5, mount: 'ground', y: 0.0,  face: true  },
+  { id: 'covered_car',           n:  2, mount: 'ground', y: 0.0,  face: false },
+  { id: 'modular_metal_gutter',  n:  5, mount: 'wall',   y: 2.6,  face: true  },
 ];
 
 let cached = null;
