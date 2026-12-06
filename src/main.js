@@ -246,6 +246,8 @@ async function boot() {
   let fpsAcc = 0, fpsN = 0, hudAcc = 0;
   let qualityBad = 0;      // consecutive slow frames
   let qualityGood = 0;     // consecutive comfortable frames
+  let wallClearance = 22;  // metres to the nearest facade, probed a few times a second
+  let wallProbeTimer = 0;
   let qualityLevel = 0;    // 0 = best; index into the level table in the frame loop
   let appliedLevel = -1;   // level currently pushed to the panorama
 
@@ -297,7 +299,24 @@ async function boot() {
     // the frame that the picture stops being a street and becomes smeared grey. Measured
     // the usable range: 0.60 covers 89 degrees and still reads perfectly; 0.80 covers 126
     // and is dramatic but keeps its shape; 0.90 covers 166 and is already unreadable.
-    const BETA_RENDER_CAP = 0.80;
+    // Wall-aware cap.
+    //
+    // Aberration pulls off-axis world into the frame: at beta 0.38 the 46-degree lens
+    // consumes 69 degrees, so a facade 5 m to the side lands inside the picture and, closer
+    // still, covers all of it. That is correct physics and an unusable shot -- the reported
+    // "this building crashes into my view". Near a facade the render beta is pulled DOWN so
+    // the frame stays a street; the HUD still reports the true value.
+    //
+    // Recompute the wall distance only a few times a second: the search costs 12 rays.
+    wallProbeTimer += dt;
+    if (wallProbeTimer > 0.2) {
+      wallProbeTimer = 0;
+      wallClearance = walker.wallDistance(walker.position.x, walker.position.z, 22);
+    }
+    // 22 m away -> full effect. 4 m away -> about a third. Clamped so it never reaches zero,
+    // because a completely static picture next to a wall would feel broken.
+    const clearanceFactor = Math.min(1, Math.max(0.28, wallClearance / 22));
+    const BETA_RENDER_CAP = 0.80 * clearanceFactor;
     const betaTarget = Math.min(BETA_RENDER_CAP, betaTrue);
 
     // Ease beta instead of jumping to it.

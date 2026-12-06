@@ -15,6 +15,10 @@ const DAMPING = 9;
 const LOOK_SENS = 0.0022;
 const PITCH_LIMIT = Math.PI / 2 - 0.08;
 const PLAYER_RADIUS = 1.1;
+// Clearance kept from any facade. At high beta aberration pulls side walls into the middle
+// of the frame, so a camera 1 m from a wall fills the screen with it. 2.6 m keeps a normal
+// street view while still letting the player walk close enough to read the facade.
+const WALL_MARGIN = 2.6;
 
 export class Walker {
   constructor(camera, city, canvas) {
@@ -231,14 +235,55 @@ export class Walker {
     if (ci < 0 || ci >= N || cj < 0 || cj >= N) return true;
     if (grid[cj * N + ci] === 1) return true;
 
-    // A short probe in the direction of travel keeps the body from clipping into a corner
-    // it is about to enter, without inflating the effective radius in all directions.
+    // Directional clearance.
+    //
+    // Testing a ring in every direction is what produced the phantom walls earlier, while
+    // testing only the centre cell let the camera stand flush against a facade -- and at
+    // high beta aberration swings that wall across the entire frame, which is the reported
+    // "this building crashes into my view". Test only cells AHEAD of the motion, and keep
+    // WALL_MARGIN of clearance there.
     if (this._probeX || this._probeZ) {
-      var qi = Math.floor((x + (this._probeX || 0)) / CELL + N / 2);
-      var qj = Math.floor((z + (this._probeZ || 0)) / CELL + N / 2);
-      if (qi >= 0 && qi < N && qj >= 0 && qj < N && grid[qj * N + qi] === 1) return true;
+      const probeLen = Math.hypot(this._probeX, this._probeZ) || 1;
+      const ux = this._probeX / probeLen;
+      const uz = this._probeZ / probeLen;
+      for (let d = CELL; d <= WALL_MARGIN; d += CELL) {
+        const mi = Math.floor((x + ux * d) / CELL + N / 2);
+        const mj = Math.floor((z + uz * d) / CELL + N / 2);
+        if (mi < 0 || mi >= N || mj < 0 || mj >= N) break;
+        if (grid[mj * N + mi] === 1) return true;
+      }
     }
     return false;
+  }
+
+  /**
+   * How far is the nearest wall, in metres, up to `reach`?
+   *
+   * Testing only the centre cell (see above) fixed the invisible-wall problem but let the
+   * camera stand flush against a facade. At high beta that is unusable: aberration swings
+   * the side walls into view, so a wall 1 m away fills most of the frame -- the reported
+   * "this building crashes into my view". Keeping a real margin restores the shot without
+   * bringing back the phantom walls.
+   */
+  wallDistance(x, z, reach) {
+    const occ = this.city.occupancy;
+    if (!occ) return reach;
+    const grid = occ.grid, N = occ.N, CELL = occ.CELL;
+    const steps = Math.max(1, Math.min(64, Math.round(reach / CELL)));
+    let best = reach;
+    for (let a = 0; a < 12; a++) {
+      const ang = (a / 12) * Math.PI * 2;
+      const dx = Math.cos(ang), dz = Math.sin(ang);
+      for (let s = 1; s <= steps; s++) {
+        const d = s * CELL;
+        if (d >= best) break;
+        const i = Math.floor((x + dx * d) / CELL + N / 2);
+        const j = Math.floor((z + dz * d) / CELL + N / 2);
+        if (i < 0 || i >= N || j < 0 || j >= N) { best = Math.min(best, d); break; }
+        if (grid[j * N + i] === 1) { best = Math.min(best, d); break; }
+      }
+    }
+    return best;
   }
 
   update(dt, state) {
