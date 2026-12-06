@@ -325,47 +325,32 @@ async function boot() {
     const walk = walkNow;
     const motionDir = motionDirNow;
 
-    // ---- length contraction, along the world axis of motion ----
-    // The scale is applied ABOUT THE CAMERA, not about the world origin: a moving
-    // observer sees the world contracted relative to themselves, so the road under
-    // their feet stays put while everything ahead piles up. Scaling about the origin
-    // would instead suck the whole city into a pancake and leave the camera hanging
-    // outside it.
-    // Which world axis dominates the player's motion? Contraction acts along the
-    // direction of travel, so we scale on the dominant axis about the camera.
-    const adx = Math.abs(motionDir.x);
-    const adz = Math.abs(motionDir.z);
-    const axis = adx > adz * 1.5 ? 'x' : adz > adx * 1.5 ? 'z' : null;
-    // Standing still means no aberration and no contraction: the world should look
-    // normal until you actually move or raise the speed slider.
-    const moveSpeed = walk ? walk.speed : 0;
-    const k = state.showContraction && beta > 1e-4 ? 1 / g : 1;
-    const cam = camera.position;
-    if (axis === 'x') {
-      buildingGroup.scale.set(k, 1, 1);
-      buildingGroup.position.set(cam.x * (1 - k), 0, 0);
-    } else if (axis === 'z') {
-      buildingGroup.scale.set(1, 1, k);
-      buildingGroup.position.set(0, 0, cam.z * (1 - k));
-    } else {
-      buildingGroup.scale.setScalar(1);
-      buildingGroup.position.set(0, 0, 0);
-    }
-    // The orthophoto ground is a texture on a flat plane and cannot honestly contract
-    // without distorting the photo, so only the buildings deform. The README says so.
-
-    // ---- Terrell rotation / Terrell-Penrose effect ----
-    // Exact Terrell rotation is a per-object apparent rotation: a sphere stays
-    // circular and a cube looks turned, because light from its far side arrives at
-    // the same instant as light from its near side. Reproducing it exactly needs an
-    // off-axis ray march, so we approximate it with a bounded world yaw, which is
-    // what makes objects visibly "swing round" instead of merely flattening.
-    // It is capped on purpose: an uncapped beta-driven roll reaches tens of degrees
-    // and stops reading as physics and starts reading as a fallen-over camera.
-    let roll = 0;
-    if (state.showTerrell && beta > 1e-3) roll = Math.min(0.20, beta * (1 - 1 / g) * 1.1);
-    buildingGroup.rotation.y = roll;
-
+    // ---- length contraction: NOT applied to the world transform ----
+    //
+    // This used to scale buildingGroup by 1/gamma about the camera and translate it by
+    // cam * (1 - k). At beta 0.999 that moved the whole city up to 382 m toward the
+    // viewer while the collision grid stayed exactly where it was. That one fact
+    // explains three reports at once: the world sliding around the camera, walls that no
+    // longer match their collision, and buildings sweeping into the view.
+    //
+    // It is also not what length contraction means. Contraction describes how a moving
+    // observer MEASURES a rod, and that measurement is already produced by the
+    // aberration and Doppler the shader applies, because those remap the actual light
+    // reaching the eye. Sliding geometry cannot express it; it just moves the city, which
+    // no observer sees.
+    buildingGroup.scale.setScalar(1);
+    buildingGroup.position.set(0, 0, 0);
+    // ---- Terrell rotation: not a world transform either ----
+    //
+    // This rotated buildingGroup about the WORLD ORIGIN by up to 0.20 rad. The camera
+    // can be 300 m from that origin, so the city swung up to 60 m sideways -- another
+    // source of geometry that no longer matched its collision.
+    //
+    // Terrell rotation is a per-object apparent rotation, not a global one: each object
+    // appears turned because light from its far side arrives at the same instant as
+    // light from its near side. Rotating the entire city about an arbitrary point is not
+    // an approximation of that; it is a different transformation entirely.
+    buildingGroup.rotation.y = 0;
     // ---- render ----
     // 1. bake the light field from the observer's position into a cube map
     // 2. let the relativistic pass pick, per screen pixel, which part of that light
